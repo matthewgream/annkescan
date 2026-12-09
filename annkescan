@@ -773,12 +773,17 @@ async function rescreen() {
             log(`${cam.name}: ${e.message}`);
             continue;
         }
-        for (const day of days)
-            for (const n of await fs.promises.readdir(path.join(root, day))) {
-                if (!n.endsWith('.json') || !RE_CLIP.test(n.replace(/\.json$/, '.mp4'))) continue;
+        for (const day of days) {
+            const names = await fs.promises.readdir(path.join(root, day)),
+                have = new Set(names);
+            for (const n of names) {
+                const clip = n.replace(/\.json$/, '.mp4');
+                // a result without its clip (annkeprune removed it: nothing seen, and old) is left as it is
+                if (!n.endsWith('.json') || !RE_CLIP.test(clip) || !have.has(clip)) continue;
                 checked++;
                 if (await rescreenResult(cam, path.join(root, day, n))) changed++;
             }
+        }
     }
     if (SCREENS_APPLIED) writeAtomic(SCREENS_APPLIED, screensStamp);
     log(`screens: ${checked} results checked, ${changed} changed, in ${Math.round((Date.now() - t0) / 1000)}s`);

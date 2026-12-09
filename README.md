@@ -5,7 +5,7 @@ One of three tools for an archive of Annke camera clips, each working on what th
 | | |
 |---|---|
 | [annkepull](https://github.com/matthewgream/annkepull) | fetches the event clips from the cameras' SD cards into the archive, every 6 hours |
-| **annkescan** | flags the people, animals and vehicles in each clip, with a daily report to MQTT; and vehicles at the wide camera, as its stills come |
+| **annkescan** | flags the people, animals and vehicles in each clip, with a daily report to MQTT; and vehicles at the wide camera, as its stills come; and, once they are old, removes the clips with nothing in them |
 | [annkeserv](https://github.com/matthewgream/annkeserv) | browses the archive over HTTP, with what annkescan found |
 
 They share nothing but the archive's files (`<archive>/<camera>/<YYYYMMDD>/recording_<...>.mp4`, with
@@ -29,6 +29,8 @@ beside the clip:
 `detections` lists each one counted (`t` seconds into the clip, class, score, box in the clip's pixels)
 and `ignored` those left out, with `why` (`zone` or `static`). To have clips done again -- after changing
 masks or settings -- remove their `.json`.
+
+Old clips with nothing in them are cycled out by `annkeprune` (see [Prune](#prune)).
 
 ## Report
 
@@ -196,6 +198,25 @@ brings those detections back; thumbnails are redrawn or removed to match. The fo
 the archive was last checked against is kept in `/var/lib/annkescan`, so a restart does not check it all
 again.
 
+## Prune
+
+`annkeprune`, daily (its timer, around 13:00, between annkepull's pulls), removes a camera's clips older than
+`prune-<camera>=<months>` that annkescan checked and found nothing in -- no detections, or only ones left out
+(zone, static, screen). The `.json` stays, as the record that the clip was there, its length and what it was
+checked for; clips not checked yet, or with anything seen, are kept whatever their age. Only the cameras
+annkescan checks (`camera-<name>`) with a `prune-<name>` are pruned; others, and top-level files such as the
+wide camera's timelapses, are never touched.
+
+annkepull fetches every clip on a card that the archive has no `.mp4` for, so a removed clip must be one the
+card has already overwritten (side's and front's reach back four to five months): `prune-<camera>` is at least
+6 months. annkeserv lists clips by their `.mp4`, so removed ones are gone from it; annkescan leaves a result
+without its clip alone.
+
+```sh
+make prune-test              # what it would remove now, removing nothing
+make prune-test MONTHS=3     # as if every camera's were 3 months: what it will take, ahead of time
+```
+
 ## Cost
 
 On workshop (Celeron 847, 2 cores, no AVX): ~0.4 s to decode a 4K HEVC keyframe and ~4.2 s per 640 px
@@ -205,8 +226,8 @@ for both cameras, and a few days for the whole archive. `days=<n>` limits it to 
 ## Install
 
 ```sh
-make install      # models (fetched, checksummed), tools + npm dependencies to /usr/local/lib/annkescan, config, units
-make status       # the worker, annkescan-realtime, and their last log lines
+make install      # models (fetched, checksummed), tools + npm dependencies to /usr/local/lib/annkescan, config, units, annkeprune's timer
+make status       # the worker, annkescan-realtime, annkeprune's timer, and their last log lines
 make test CLIP="/opt/storage/camera/side/<YYYYMMDD>/recording_<...>.mp4"   # what a clip would get, writing nothing
 ```
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=annkeprune - old camera clips with nothing seen, removed daily
+
+[Timer]
+# between annkepull's pulls (04,10,16,22:00)
+OnCalendar=*-*-* 13:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

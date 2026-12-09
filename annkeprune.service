@@ -1,0 +1,15 @@
+[Unit]
+Description=annkeprune - remove old camera clips that annkescan found nothing in
+Documentation=file:/opt/annkescan/README.md
+Requires=annkescan-storage.service
+After=annkescan-storage.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/annkeprune /etc/default/annkescan
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal

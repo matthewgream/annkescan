@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+//
+// annkeprune -- cycle the clips with nothing in them out of the camera archive, once they are old. A clip older than
+// its camera's prune-<camera> months, that annkescan has checked and found nothing in (its result has no detections:
+// none at all, or only ones left out as zone, static or screen), has its .mp4 removed. Its result (.json) stays: the
+// record that the clip was there, how long it was, and what it was checked for. Clips not checked yet, or with anything
+// seen, are kept, whatever their age.
+//
+// annkepull fetches every clip on a camera's card that the archive doesn't have, by its .mp4. By the time a clip is a
+// year old the card has long overwritten it (side's reaches back about five months), so a removed one is not fetched
+// again; prune-<camera> is held to MIN_MONTHS or more for that reason. annkescan leaves a result without its clip alone,
+// and annkeserv lists clips by their .mp4, so a removed one is gone from it (its day stays, its count lower).
+//
+// Config: annkescan's, /etc/default/annkescan: archive, camera-<name> (the cameras annkescan checks), and
+// prune-<name>=<months> for each one to prune (a camera without it, or 0, is left whole).
+// Usage: annkeprune [config] [--dry-run]                   remove them (or, --dry-run, list what would go)
+//        annkeprune [config] --dry-run --months <n>        as if every camera's were n (any n: to look ahead)
+
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+// ------------------------------------------------------------------------------------------ config
+
+const args = process.argv.slice(2);
+const DRY_RUN = args.includes('--dry-run');
+const monthsAt = args.indexOf('--months');
+const MONTHS = monthsAt < 0 ? undefined : Number(args[monthsAt + 1]);
+const CFG_FILE = args.find((a, i) => !a.startsWith('--') && (monthsAt < 0 || i !== monthsAt + 1)) || '/etc/default/annkescan';
+const MIN_MONTHS = 6; // well past what the cards hold, so annkepull never fetches a removed clip again
+
+if (MONTHS !== undefined && !(MONTHS > 0)) {
+    console.error('annkeprune: --months wants a number of months');
+    process.exit(2);
+}
+if (MONTHS !== undefined && !DRY_RUN) {
+    console.error('annkeprune: --months only with --dry-run (the months to prune by are in the config)');
+    process.exit(2);
+}
+
+const cfg = {};
+try {
+    for (const line of fs.readFileSync(CFG_FILE, 'utf8').split('\n')) {
+        const m = /^\s*([a-z][a-z0-9-]*)\s*=\s*(.*?)\s*$/.exec(line);
+        if (m) cfg[m[1]] = m[2];
+    }
+} catch (e) {
+    console.error(`annkeprune: ${CFG_FILE}: ${e.message}`);
+    process.exit(1);
+}
+
+const ARCHIVE = cfg['archive'] || '/opt/storage/camera';
+const CAMERAS = Object.entries(cfg)
+    .filter(([k, v]) => k.startsWith('camera-') && v)
+    .map(([k]) => k.slice('camera-'.length))
+    .map((name) => ({ name, months: MONTHS ?? Number(cfg[`prune-${name}`] || 0) }))
+    .filter((cam) => cam.months > 0);
+
+for (const cam of CAMERAS)
+    if (!DRY_RUN && cam.months < MIN_MONTHS) {
+        console.error(`annkeprune: prune-${cam.name}=${cam.months}: at least ${MIN_MONTHS} months, or annkepull fetches the clips again from the card`);
+        process.exit(1);
+    }
+
+// ------------------------------------------------------------------------------------------ util
+
+const log = (...a) => console.log(...a); // journald stamps it
+const pad = (n) => String(n).padStart(2, '0');
+const stampOf = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+const gb = (n) => `${(n / 1e9).toFixed(2)} GB`;
+const RE_DAY = /^\d{8}$/;
+const RE_CLIP = /^recording_(\d{14})(?:_\d+)?\.mp4$/; // as annkepull names them, in local time
+
+// ------------------------------------------------------------------------------------------ prune
+
+// a clip's result says nothing was seen: annkescan's .json, complete, with its detections list empty
+function nothingSeen(json) {
+    try {
+        const r = JSON.parse(fs.readFileSync(json, 'utf8'));
+        return Array.isArray(r.detections) && r.detections.length === 0;
+    } catch {
+        return false; // none, or not readable: not checked
+    }
+}
+
+function pruneCamera(cam) {
+    const before = new Date();
+    before.setMonth(before.getMonth() - cam.months);
+    const cutoff = stampOf(before),
+        root = path.join(ARCHIVE, cam.name);
+    const tally = { pruned: 0, bytes: 0, seen: 0, unchecked: 0, days: 0 };
+    const days = fs
+        .readdirSync(root)
+        .filter((d) => RE_DAY.test(d) && d <= cutoff.slice(0, 8))
+        .sort();
+    for (const day of days) {
+        const dir = path.join(root, day),
+            names = new Set(fs.readdirSync(dir));
+        let n = 0,
+            bytes = 0;
+        for (const name of [...names].sort()) {
+            const m = RE_CLIP.exec(name);
+            if (!m || m[1] >= cutoff) continue;
+            const json = name.replace(/\.mp4$/, '.json');
+            if (!names.has(json)) {
+                tally.unchecked++;
+                continue;
+            }
+            // a thumbnail is only made when something was seen
+            if (names.has(name.replace(/\.mp4$/, '.jpg')) || !nothingSeen(path.join(dir, json))) {
+                tally.seen++;
+                continue;
+            }
+            const file = path.join(dir, name),
+                size = fs.statSync(file).size;
+            if (!DRY_RUN) fs.rmSync(file);
+            n++;
+            bytes += size;
+        }
+        if (n) {
+            log(`${cam.name}: ${day}: ${DRY_RUN ? 'would remove' : 'removed'} ${n} clips, ${gb(bytes)}`);
+            tally.pruned += n;
+            tally.bytes += bytes;
+            tally.days++;
+        }
+    }
+    log(
+        `${cam.name}: before ${cutoff.slice(0, 8)} (${cam.months} months): ${DRY_RUN ? 'would remove' : 'removed'} ${tally.pruned} clips with nothing seen, ` +
+            `${gb(tally.bytes)}, from ${tally.days} days; kept ${tally.seen} with something seen, ${tally.unchecked} not checked yet`
+    );
+}
+
+// ------------------------------------------------------------------------------------------ main
+
+log(`annkeprune: ${CAMERAS.map((c) => `${c.name} ${c.months} months`).join(', ') || 'no camera has prune-<name>'} in ${ARCHIVE}${DRY_RUN ? ', dry run' : ''}`);
+let failed = 0;
+for (const cam of CAMERAS)
+    try {
+        pruneCamera(cam);
+    } catch (e) {
+        failed++;
+        log(`${cam.name}: FAILED: ${e.message}`);
+    }
+process.exit(failed ? 1 : 0);
