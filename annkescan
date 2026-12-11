@@ -36,7 +36,9 @@
 //
 // Once a day (report-at, by when the morning's pull is done), a report of the clips done since the last one goes
 // to MQTT (mqtt-server, <mqtt-topic>/<YYYYMMDD>): per camera and in all, the clips, their length, and how many had
-// each group seen, with people_or_animals for mqtt-watchdog to notify on.
+// each group seen, with people_or_animals for mqtt-watchdog to notify on. And each time the clips that came are done
+// (after every pull: every 2 hours by day, 4 by night), a scan's report, retained, to <scan-topic> (camera/scan): per
+// camera the same counts, and each clip -- its start (UTC), length, and what was seen -- for the house console.
 //
 // Config: /etc/default/annkescan (key=value).
 // Usage: annkescan [config]                                      work through the archive, then keep watching it
@@ -83,13 +85,14 @@ const MODELS = cfg['models'] || path.join(__dirname, 'models'); // directory of 
 const YOLO26_FROM = cfg['yolo26-from'] || ''; // clips recorded from then on (YYYYMMDDHHMMSS, as in their names) get YOLO26
 const THRESHOLD = num('threshold', 0.4); // score a detection needs to count
 const DAYS = num('days', 0); // only clips from the last <n> days; 0: the whole archive
-const RESCAN = num('rescan', 3600); // seconds between looks for new clips (annkepull brings them every 6 hours)
+const RESCAN = num('rescan', 3600); // seconds between looks for new clips (annkepull brings them every 2 hours by day, 4 by night)
 const THREADS = num('threads', 2);
 const SCREENS = cfg['screens'] || ''; // directory of result files whose detections are false positives; empty: none
 // where the screens last applied to the archive are remembered, so a restart does not check it all again
 const SCREENS_APPLIED = process.env.STATE_DIRECTORY ? path.join(process.env.STATE_DIRECTORY, 'screens.applied') : '';
 const MQTT_SERVER = cfg['mqtt-server'] || ''; // where the report goes; empty: none
 const MQTT_TOPIC = cfg['mqtt-topic'] || 'camera/detect'; // the report's topic is <topic>/<YYYYMMDD>
+const SCAN_TOPIC = cfg['scan-topic'] ?? 'camera/scan'; // each scan's report (retained), when its clips are done; empty: none
 const REPORT_AT = cfg['report-at'] ?? '06:00'; // the time of day (HH:MM, local) it goes; empty: whenever the clips are done
 // the report under way and the day the last one went, so a restart loses neither
 const REPORT_STATE = process.env.STATE_DIRECTORY ? path.join(process.env.STATE_DIRECTORY, 'report.json') : '';
@@ -548,16 +551,18 @@ async function doClip({ cam, clip, stamp }) {
 // ------------------------------------------------------------------------------------------ report
 
 // Once a day, at REPORT_AT, what was done since the last time goes to MQTT, <topic>/<YYYYMMDD>: per camera and
-// in all, the clips, their length, and how many had each group seen. annkepull brings clips every 6 hours, so
-// the report waits for a time of day rather than going each time they are done: one a day, after the
-// morning's pull (04:00-04:30 and some minutes; its clips done by ~05:15). The wait between looks ends at that
+// in all, the clips, their length, and how many had each group seen. annkepull brings clips every 2 hours by day
+// and 4 by night, so the report waits for a time of day rather than going each time they are done (the scan's
+// report does that, below): one a day, after the night's last pull (05:00-05:15 and some minutes; its clips done by
+// ~05:30). The wait between looks ends at that
 // time, so there is one more look for clips first; if clips are still being done, it goes when they are.
 // What it has so far is kept in STATE_DIRECTORY, so a restart in the day does not lose it.
 // mqtt-watchdog's alerts are states (a field holding a value) rather than events, so a report with people or
 // animals in it is sent twice, people_or_animals true and then false, as zigbee's test button does: one
 // notification each time, and nothing left held.
 let report = null, // since the last one
-    reported = ''; // the day the last one went (YYYYMMDD)
+    reported = '', // the day the last one went (YYYYMMDD)
+    scanned = null; // the clips done since the last scan's report: { <camera>: { clips, ..., list: [{ start, seconds, seen }] } }
 const newCount = () => ({ clips: 0, seconds: 0, failed: 0, ...Object.fromEntries(GROUPS.map((g) => [g, 0])) });
 
 // REPORT_AT on the day of d
@@ -575,15 +580,19 @@ function untilReport(now = new Date()) {
 
 function loadReport() {
     try {
-        ({ reported, report } = JSON.parse(fs.readFileSync(REPORT_STATE, 'utf8')));
+        ({ reported, report, scanned = null } = JSON.parse(fs.readFileSync(REPORT_STATE, 'utf8')));
     } catch {
         // none kept: the first report goes at the next report time, not at once
         if (REPORT_AT && new Date() >= reportTime(new Date())) reported = dayOf(new Date());
     }
 }
 function saveReport() {
-    if (REPORT_STATE) writeAtomic(REPORT_STATE, JSON.stringify({ reported, report }) + '\n');
+    if (REPORT_STATE) writeAtomic(REPORT_STATE, JSON.stringify({ reported, report, scanned }) + '\n');
 }
+
+// a clip's stamp (its local start, YYYYMMDDHHMMSS: annkepull's names) in UTC, ISO: "2026-12-11T07:38:18Z"
+const isoOf = (s) =>
+    new Date(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14)).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 function tally(cam, stamp, result) {
     if (!MQTT_SERVER) return;
@@ -597,6 +606,17 @@ function tally(cam, stamp, result) {
             c.seconds += result.duration || 0;
             for (const g of Object.keys(result.seen)) c[g]++;
         }
+    if (SCAN_TOPIC) {
+        const c = ((scanned ??= {})[cam.name] ??= { ...newCount(), list: [] });
+        if (!result) c.failed++;
+        else {
+            c.clips++;
+            c.seconds += result.duration || 0;
+            for (const g of Object.keys(result.seen)) c[g]++;
+            const seen = Object.fromEntries(Object.entries(result.seen).map(([g, s]) => [g, Math.round(s * 100) / 100]));
+            c.list.push({ start: isoOf(stamp), seconds: Math.round((result.duration || 0) * 10) / 10, ...(Object.keys(seen).length ? { seen } : {}) });
+        }
+    }
     saveReport();
 }
 
@@ -624,6 +644,49 @@ async function sendReport() {
     if (r) await publishReport(r);
 }
 
+// lines (a message each) to topic on MQTT_SERVER, through mosquitto_pub; retained or not
+async function publish(topic, lines, retain) {
+    const url = new URL(MQTT_SERVER.includes('://') ? MQTT_SERVER : `mqtt://${MQTT_SERVER}`);
+    const tls = url.protocol === 'mqtts:';
+    await run(
+        'mosquitto_pub',
+        ['-h', url.hostname, '-p', url.port || (tls ? '8883' : '1883'), ...(tls ? ['--capath', '/etc/ssl/certs'] : []), '-t', topic, '-q', '1', ...(retain ? ['-r'] : []), '-l'],
+        false,
+        lines.join('\n') + '\n'
+    );
+}
+
+// The clips done since the last scan's report, if any, retained to SCAN_TOPIC once they are all done (after each pull):
+// per camera the counts (as the day's report has them) and each clip, oldest first -- its start (UTC), length, and what
+// was seen, if anything. Not the day's report's topic, and no people_or_animals: the watchdog's notifications are as
+// they were.
+async function sendScan() {
+    const s = scanned;
+    scanned = null;
+    saveReport();
+    const cameras = {};
+    for (const cam of CAMERAS)
+        if (s[cam.name]) {
+            const c = s[cam.name];
+            c.seconds = Math.round(c.seconds);
+            c.list.sort((a, b) => a.start.localeCompare(b.start));
+            cameras[cam.name] = c;
+        }
+    const starts = Object.values(cameras)
+        .flatMap((c) => c.list.map((x) => x.start))
+        .sort();
+    const message = { at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), from: starts[0] ?? null, to: starts.at(-1) ?? null, cameras };
+    const summary = CAMERAS.filter((c) => cameras[c.name])
+        .map((c) => `${c.name} ${counted(cameras[c.name], c.groups)}`)
+        .join('; ');
+    try {
+        await publish(SCAN_TOPIC, [JSON.stringify(message)], true);
+        log(`scan: ${SCAN_TOPIC}: ${summary}`);
+    } catch (e) {
+        log(`scan: ${SCAN_TOPIC}: publish to ${MQTT_SERVER} FAILED: ${e.message}`);
+    }
+}
+
 async function publishReport(r) {
     const cams = CAMERAS.filter((c) => r.cameras[c.name]);
     for (const c of [r.total, ...Object.values(r.cameras)]) c.seconds = Math.round(c.seconds);
@@ -642,14 +705,7 @@ async function publishReport(r) {
     const topic = `${MQTT_TOPIC}/${message.day}`;
     const lines = [JSON.stringify(message)].concat(message.people_or_animals ? [JSON.stringify({ ...message, people_or_animals: false })] : []);
     try {
-        const url = new URL(MQTT_SERVER.includes('://') ? MQTT_SERVER : `mqtt://${MQTT_SERVER}`);
-        const tls = url.protocol === 'mqtts:';
-        await run(
-            'mosquitto_pub',
-            ['-h', url.hostname, '-p', url.port || (tls ? '8883' : '1883'), ...(tls ? ['--capath', '/etc/ssl/certs'] : []), '-t', topic, '-q', '1', '-l'],
-            false,
-            lines.join('\n') + '\n'
-        );
+        await publish(topic, lines, false);
         log(`report: ${topic}: ${message.summary.replace(/\n/g, '; ')}`);
     } catch (e) {
         log(`report: ${topic}: publish to ${MQTT_SERVER} FAILED: ${e.message}`);
@@ -885,7 +941,8 @@ async function scan() {
         `annkescan: ${CAMERAS.map((c) => `${c.name}=${c.groups.join('+')}${c.tiles > 1 ? `/tiles ${c.tiles}` : ''}`).join(' ')} in ${ARCHIVE}` +
             `${DAYS ? `, last ${DAYS} days` : ''}, threshold ${THRESHOLD}, masks ${MASKS || 'none'}, screens ${SCREENS || 'none'}` +
             `, detector yolox${YOLO26_FROM ? `, yolo26 for clips from ${YOLO26_FROM}` : ''}` +
-            `, reports ${MQTT_SERVER ? `to ${MQTT_SERVER} ${MQTT_TOPIC}/<day>${REPORT_AT ? ` at ${REPORT_AT}` : ''}` : 'none'}`
+            `, reports ${MQTT_SERVER ? `to ${MQTT_SERVER} ${MQTT_TOPIC}/<day>${REPORT_AT ? ` at ${REPORT_AT}` : ''}` : 'none'}` +
+            `, scans ${MQTT_SERVER && SCAN_TOPIC ? `to ${SCAN_TOPIC}` : 'none'}`
     );
     if (MQTT_SERVER) loadReport();
     watchScreens();
@@ -898,6 +955,7 @@ async function scan() {
             log(`annkescan: scan: ${e.message}`);
         }
         if (!todo.length) {
+            if (MQTT_SERVER && SCAN_TOPIC && scanned) await sendScan();
             if (MQTT_SERVER && reportDue()) await sendReport();
             await idle(Math.min(RESCAN * 1000, untilReport() + 1000));
             continue;

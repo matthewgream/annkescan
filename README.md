@@ -4,7 +4,7 @@ One of three tools for an archive of Annke camera clips, each working on what th
 
 | | |
 |---|---|
-| [annkepull](https://github.com/matthewgream/annkepull) | fetches the event clips from the cameras' SD cards into the archive, every 6 hours |
+| [annkepull](https://github.com/matthewgream/annkepull) | fetches the event clips from the cameras' SD cards into the archive, every 2 hours by day, 4 by night |
 | **annkescan** | flags the people, animals and vehicles in each clip, with a daily report to MQTT; and vehicles at the wide camera, as its stills come; and, once they are old, removes the clips with nothing in them |
 | [annkeserv](https://github.com/matthewgream/annkeserv) | browses the archive over HTTP, with what annkescan found |
 
@@ -14,7 +14,7 @@ annkescan's `.json` and `.jpg` beside each clip), so each runs on its own.
 Flags the people, animals and vehicles seen in the camera archive's clips (those `annkepull` fetches), for
 `annkeserv` to show. A long-running worker at idle priority: it works through the clips that have no
 result yet, newest first, so a new clip is flagged soon after it arrives and the backlog is done in the
-gaps; it looks for new clips every `rescan` seconds (default an hour: annkepull brings them every 6 hours).
+gaps; it looks for new clips every `rescan` seconds (default an hour; workshop's is 10 minutes: annkepull brings them every 2 hours by day, 4 by night).
 
 Per clip it decodes the keyframes (one every 8 s on side, 3.8 s on front), runs an object detector on each
 -- YOLOX-S or YOLO26s, trained on COCO, through ONNX Runtime (see [Detectors](#detectors)) -- and writes
@@ -36,8 +36,9 @@ Old clips with nothing in them are cycled out by `annkeprune` (see [Prune](#prun
 
 Once a day, at `report-at` (default 06:00, local time), a report of the clips done since the last one goes to
 MQTT (`mqtt-server`, empty for none), not retained, on `<mqtt-topic>/<YYYYMMDD>` (default `camera/detect/...`).
-annkepull brings clips every 6 hours, so the report waits for a time of day rather than going each time they
-are done: the morning's pull (04:00-04:30, done in some minutes) and its clips are done by then, and the
+annkepull brings clips every 2 hours by day and 4 by night, so the report waits for a time of day rather than
+going each time they are done (the [scan's report](#each-scan) does that): the night's last pull (05:00-05:15,
+done in some minutes) and its clips are done by then, and the
 wait between looks for clips ends at that time, so there is one last look first. If clips are still being
 done then, it goes when they are. What it has so far is kept in `/var/lib/annkescan/report.json`, so a
 restart in the day loses nothing. With `report-at` empty, it goes each time the clips are done.
@@ -55,6 +56,22 @@ mqtt-watchdog notifies on `people_or_animals` (the `house` instance: ntfy, defau
 summary). Its alerts are states -- a field holding a value -- not events, so a report with people or
 animals in it is sent twice, `true` and then `false`, as zigbee's test button does: one notification per
 report, and nothing left held for the next day's to be lost behind.
+
+### Each scan
+
+Each time the clips that came are done -- after every pull -- what was done since the last one goes to
+`scan-topic` (default `camera/scan`, empty for none), retained, for the house console: huuscon's backend keeps
+the cameras' recent clips and detections by it. It is not under the day's report's topic and has no
+`people_or_animals`, so the watchdog's notifications are as they were. Its times are UTC (the clips' names are
+local). What it has so far is kept with the day's report, in `report.json`.
+
+```json
+{"at": "2026-12-11T09:05:12Z", "from": "2026-12-11T06:12:40Z", "to": "2026-12-11T08:34:32Z",
+ "cameras": {"side": {"clips": 12, "seconds": 366, "failed": 0, "people": 1, "animals": 0, "vehicles": 0,
+                      "list": [{"start": "2026-12-11T06:12:40Z", "seconds": 30.5},
+                               {"start": "2026-12-11T07:38:18Z", "seconds": 30.5, "seen": {"people": 0.9}}, ...]},
+             "front": {...}}}
+```
 
 | | |
 |---|---|
