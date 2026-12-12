@@ -188,10 +188,13 @@ For each still:
 - **Damage.** The camera sometimes cuts a keyframe short, and below the cut the still is flat (pale) or in
   magenta or purple blocks. It is looked for in the lower two thirds of a small copy of the whole still: a
   fifth or more of it with green under both red and blue (real stills are green, or grey under the IR), or
-  flatter than 6 (the mean difference between neighbours, of 255). A damaged still is not looked at
+  flatter than 6 (the mean difference between neighbours, of 255) and either pale (brightness over 100) or all one
+  strong colour. A damaged still is not looked at
   further, nor compared with. Over ten days the damaged had 40% or more magenta or were flatter than 4.1;
   the whole -- day, night, fog -- had none and were 9 or more. (The trial went by size, much smaller than
-  the last few: at night in fog whole stills shrink as much, and 45 of its 69 were whole; it missed 2.)
+  the last few: at night in fog whole stills shrink as much, and 45 of its 69 were whole; it missed 2.) Flat alone
+  was not enough: on the nights of 2026-12-06 to 12-09 the whole stills were as flat as 5.8, only dark, and nearly all
+  were passed over.
 - **Change** in the zone since the last good still: blocks whose brightness moved, the zone's overall shift
   taken out. None, and it is not searched: whatever was there still is.
 - **Search**: YOLO26 on the cars zone (`wide-mask-cars.png`, plus a margin above for the bodies of cars at
@@ -261,6 +264,7 @@ takes about 50 s a still, and finds a tarp and a firepit, so it is searched only
 |---|---|
 | `camera/wide/people` | retained, each still: `{"time": "<still>", "still": "searched", "people": 1, "score": 0.9, "boxes": [[3928, 1001, 3977, 1066]], "last": "<last still with any>"}`. `still` is `searched`, `same` (nothing unusual), `first`, `damaged` or `failed`. |
 | `<YYYYMMDD>/<time>-people.jpg` | in `realtime-log`, each still with people: the whole of it with them boxed, and below it a closer view of the surest. annkeserv shows them on the camera's pages. |
+| `<YYYYMMDD>/<time>-people.json` | beside it, as the clips' results: `{"camera": "wide", "time", "seen", "detections": [{"group": "people", "class", "score", "box", "share"}], "ignored": [...]}`. `share` is how much of the blocks under them changed. |
 
 `realtime.jsonl` has `people` for each still: the blocks changed, the searches, the changes left unsearched, and
 what was found, with those scoring 0.25 to the threshold as `maybe`.

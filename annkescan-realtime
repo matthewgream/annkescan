@@ -10,7 +10,7 @@
 //   - damage: the camera sometimes cuts a keyframe short, and the frame below the cut comes out flat (pale) or
 //     in magenta or purple blocks. Looked for in the lower two thirds of a small copy of the whole frame: more
 //     than DAMAGE_MAGENTA of it with green under both red and blue (real stills are green, or grey under the
-//     IR), or flatter than DAMAGE_FLAT. A damaged still is not looked at further, nor compared with. (The
+//     IR), or flatter than DAMAGE_FLAT and pale, or all one strong colour. A damaged still is not looked at further, nor compared with. (The
 //     trial went by size, much smaller than the last few: right for the daylight damage, but at night in fog
 //     whole stills shrink as much, and 45 of its 69 in ten days were whole; it also missed 2.)
 //   - change in the zone since the last good still: blocks whose brightness moved, once the zone's overall
@@ -39,7 +39,8 @@
 // Each still, <people-topic> (retained):
 //   {"time": "<still>", "still": "searched", "people": 1, "score": 0.9, "boxes": [[x0, y0, x1, y1]], "last": "<still>"}
 // still is searched, same (nothing unusual), first, off, damaged or failed; last the last one with people. Those with
-// any are kept in <log> as <YYYYMMDD>/<time>-people.jpg: the whole still, and below it a closer view of the surest.
+// any are kept in <log> as <YYYYMMDD>/<time>-people.jpg: the whole still, and below it a closer view of the surest; and
+// beside it <time>-people.json, as the clips' results: {"camera": "wide", "detections": [{"group", "score", "box"}], ...}.
 // Nothing else is told, and camera/wide, the files beside the stills and the vehicles are as they were.
 //
 // Each still, <topic> (retained: it is also the heartbeat, and a restart takes up from it):
@@ -66,9 +67,10 @@
 //   realtime-people-searches (3); control-topic (empty: nothing is switched over MQTT, all is as configured),
 //   control-requests (all, read or none), control-state, control-refresh (21600 seconds): see control, below.
 // Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
-//          [--snapshots <dir>] [--log <dir>] [--replay <still.jpg>...]
-//   --replay goes through archived stills, in order, as if they came: nothing is published, and nothing written
-//   but to --log, when given.
+//          [--snapshots <dir>] [--log <dir>] [--people-only] [--replay <still.jpg>...|-]
+//   --replay goes through archived stills (- for a list on stdin), in order, as if they came: nothing is published,
+//   and nothing written but to --log, when given: the stills with something found, as live, and replay.jsonl.
+//   --people-only: without the vehicles.
 
 'use strict';
 const fs = require('fs');
@@ -85,6 +87,7 @@ const { Requests, RequestError } = require('./include/huustool-bridge.js');
 const argv = process.argv.slice(2);
 // --replay <still>...: archived stills, in order, through the same code; nothing published, nothing written but --log
 const REPLAY = argv.includes('--replay') ? argv.slice(argv.indexOf('--replay') + 1) : null;
+const PEOPLE_ONLY = !!REPLAY && argv.includes('--people-only'); // no vehicles
 const args = REPLAY ? argv.slice(0, argv.indexOf('--replay')) : argv;
 const opt = (name, d) => {
     const i = args.indexOf(`--${name}`);
@@ -131,11 +134,14 @@ const CHANGE = 15; // a block's brightness change (of 255) that counts, after th
 const LIGHT = 0.5; // more than this share of the blocks changed: shown as light (headlights, the IR), searched all the same
 const MOVED = 0.25; // of the change blocks under a vehicle, the share that changed for it to have come (or moved)
 // damage, in the lower two thirds of a 64x28 copy of the whole still: in ten days, the damaged had 0.4 or more
-// magenta or were flatter than 4.1; the whole (day, night, fog) had none and were 9 or more
+// magenta or were flatter than 4.1; the whole (day, night, fog) had none and were 9 or more. Not so in the dark: from
+// 2026-12-06 to 12-09 the nights' whole stills were 5.8, and dark (brightness 64 at most, the damaged 180 or more)
 const THUMB_W = 64,
     THUMB_H = 28;
 const DAMAGE_MAGENTA = 0.2; // share of it with green under both red and blue
-const DAMAGE_FLAT = 6; // mean difference between neighbours (of 255)
+const DAMAGE_FLAT = 6; // mean difference between neighbours (of 255) ...
+const DAMAGE_PALE = 100; // ... and brighter than this (of 255): a dark still can be as flat, and whole (four nights were missed for it) ...
+const DAMAGE_COLOUR = 40; // ... or all one strong colour (green, blue)
 const VEHICLES = [
     [1, 'bicycle'],
     [2, 'car'],
@@ -356,17 +362,19 @@ function movedIn(box, g, changed) {
 }
 
 // the lower two thirds of a THUMB_W x THUMB_H RGB copy of the still: the share with green under both red and
-// blue, and the mean difference between neighbours; and, for the log, its colour (0 under the IR, ~15-21 by day)
+// blue, the mean difference between neighbours, its brightness, and its colour (0 under the IR, ~15-21 by day)
 function damageOf(rgb) {
     let magenta = 0,
         n = 0,
         flat = 0,
+        level = 0,
         colour = 0;
     for (let y = Math.floor(THUMB_H / 3); y < THUMB_H; y++)
         for (let x = 0; x < THUMB_W; x++) {
             const i = (y * THUMB_W + x) * 3,
                 s = rgb[i] + rgb[i + 1] + rgb[i + 2];
             n++;
+            level += rgb[i] * 0.299 + rgb[i + 1] * 0.587 + rgb[i + 2] * 0.114;
             colour += (Math.abs(rgb[i] - rgb[i + 1]) + Math.abs(rgb[i + 2] - rgb[i + 1])) / 2;
             if (rgb[i + 1] < Math.min(rgb[i], rgb[i + 2]) - 8) magenta++;
             if (x + 1 < THUMB_W) flat += Math.abs(rgb[i + 3] + rgb[i + 4] + rgb[i + 5] - s) / 3;
@@ -375,7 +383,7 @@ function damageOf(rgb) {
                 flat += Math.abs(rgb[j] + rgb[j + 1] + rgb[j + 2] - s) / 3;
             }
         }
-    return { magenta: Math.round((magenta / n) * 100) / 100, flat: Math.round((flat / n) * 10) / 10, colour: Math.round((colour / n) * 10) / 10 };
+    return { magenta: Math.round((magenta / n) * 100) / 100, flat: Math.round((flat / n) * 10) / 10, level: Math.round(level / n), colour: Math.round((colour / n) * 10) / 10 };
 }
 
 // ------------------------------------------------------------------------------------------ a still
@@ -462,6 +470,18 @@ function decide(r, g, changed) {
     r.since = state.since;
 }
 
+// the small copy of the whole still that damage is looked for in: decoded at an eighth of the size, plenty for this, and quick
+async function thumbOf(jpg) {
+    const thumb = await run(
+        'ffmpeg',
+        ['-v', 'error', '-lowres', '3', '-i', '-', '-vf', `scale=${THUMB_W}:${THUMB_H}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+        jpg
+    );
+    if (thumb.length !== THUMB_W * THUMB_H * 3) throw new Error(`decoded ${thumb.length} bytes of the small copy, not ${THUMB_W * THUMB_H * 3}`);
+    return thumb;
+}
+const isDamaged = (d) => d.magenta > DAMAGE_MAGENTA || (d.flat < DAMAGE_FLAT && (d.level > DAMAGE_PALE || d.colour > DAMAGE_COLOUR));
+
 let ref = null; // the last good still's block means
 let kept = { time: 0, vehicles: 0 }; // the last still kept in <log>: its time, and how many vehicles were found in it
 
@@ -493,19 +513,13 @@ async function handle(job) {
                 ],
                 job.jpg
             ),
-            // decoded at an eighth of the size: plenty for this, and quick
-            run(
-                'ffmpeg',
-                ['-v', 'error', '-lowres', '3', '-i', '-', '-vf', `scale=${THUMB_W}:${THUMB_H}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
-                job.jpg
-            ),
+            thumbOf(job.jpg),
         ]);
         if (zone.length !== g.W * g.H * 3) throw new Error(`decoded ${zone.length} bytes, not ${g.W * g.H * 3}`);
-        if (thumb.length !== THUMB_W * THUMB_H * 3) throw new Error(`decoded ${thumb.length} bytes of the small copy, not ${THUMB_W * THUMB_H * 3}`);
         frame = zone;
         r.damage = damageOf(thumb);
     }
-    r.damaged = !dims || r.damage.magenta > DAMAGE_MAGENTA || r.damage.flat < DAMAGE_FLAT;
+    r.damaged = !dims || isDamaged(r.damage);
     r.decodeMs = Date.now() - t0;
     const off = !detection.on(WIDE, 'vehicles');
     if (off) {
@@ -551,7 +565,9 @@ async function handle(job) {
         kept = { time: +stampDate(stamp), vehicles: found.length };
         r.kept = true;
     }
-    if (LOG) await draw(frame, g, found, path.join(LOG, 'latest.jpg'), r.kept ? path.join(LOG, stamp.slice(0, 8), `${stamp}.jpg`) : null);
+    const keep = r.kept ? path.join(LOG, stamp.slice(0, 8), `${stamp}.jpg`) : null;
+    if (LOG && !REPLAY) await draw(frame, g, found, path.join(LOG, 'latest.jpg'), keep);
+    else if (LOG && keep) await draw(frame, g, found, keep);
     return r;
 }
 
@@ -649,7 +665,10 @@ async function lookForPeople(jpg) {
     }
     const under = (box, [x, y]) => x < box[2] && x + BLOCK > box[0] && y < box[3] && y + BLOCK > box[1];
     for (const d of kept) {
-        const one = { score: Math.round(d.score * 100) / 100, box: d.box.map(Math.round), moved: changed.some((b) => under(d.box, b)) };
+        // share: of the blocks under them, those that changed (for the log, to see whether one is enough)
+        const n = changed.filter((b) => under(d.box, b)).length,
+            of = blocks.filter((b) => under(d.box, b)).length;
+        const one = { score: Math.round(d.score * 100) / 100, box: d.box.map(Math.round), moved: n > 0, share: of ? Math.round((n / of) * 100) / 100 : 0 };
         (d.score >= PEOPLE_THRESHOLD ? p.found : p.maybe).push(one);
     }
     p.people = p.found.filter((f) => f.moved);
@@ -681,6 +700,20 @@ async function drawPeople(frame, w, h, people, p) {
     );
 }
 
+// what goes beside the picture: as the clips' results (so that it can be a screen, as theirs), with those not moved ignored
+function peopleResult(r) {
+    const entry = ({ score, box, share }) => ({ group: 'people', class: 'person', score, box, share });
+    return {
+        version: 1,
+        model: MODEL_NAME,
+        camera: WIDE,
+        time: r.stamp,
+        seen: { people: r.people.people[0].score },
+        detections: r.people.people.map(entry),
+        ignored: r.people.found.filter((f) => !f.moved).map((f) => ({ ...entry(f), why: 'static' })),
+    };
+}
+
 // the people of a still already looked at for vehicles (r.people); what goes wrong here is only said
 async function people(job, r) {
     if (!detection.on(WIDE, 'people')) {
@@ -691,7 +724,11 @@ async function people(job, r) {
         try {
             r.people = await lookForPeople(job.jpg);
             if (r.people.people?.length) peopleLast = r.stamp;
-            if (r.people.image) writeAtomic(path.join(LOG, r.stamp.slice(0, 8), `${r.stamp}-people.jpg`), r.people.image);
+            if (r.people.image) {
+                const file = path.join(LOG, r.stamp.slice(0, 8), `${r.stamp}-people`);
+                writeAtomic(`${file}.jpg`, r.people.image);
+                writeAtomic(`${file}.json`, JSON.stringify(peopleResult(r)) + '\n');
+            }
         } catch (e) {
             r.people = { still: 'failed', error: e.message };
         }
@@ -754,7 +791,7 @@ const EVENTS = {
 };
 function line(r) {
     if (r.error) return `${r.stamp}: FAILED: ${r.error}`;
-    if (r.damaged) return `${r.stamp} damaged (magenta ${r.damage?.magenta}, flat ${r.damage?.flat})`;
+    if (r.damaged) return `${r.stamp} damaged (magenta ${r.damage?.magenta}, flat ${r.damage?.flat}, level ${r.damage?.level})`;
     if (!r.yolo26) return null;
     const zone = r.change ? `${r.verdict} ${r.change.blocks}/${r.change.of}` : r.verdict;
     const event = r.event ? EVENTS[r.event](r) : r.present ? ' (present)' : '';
@@ -905,7 +942,7 @@ function controlRefresh() {
     session = await ort.InferenceSession.create(path.join(MODELS, MODEL_FILE), { intraOpNumThreads: THREADS, interOpNumThreads: 1, logSeverityLevel: 3 });
     if (PEOPLE_TOPIC) await loadMask(peopleMaskFile(), peopleMask);
     if (LOG) fs.mkdirSync(LOG, { recursive: true });
-    const log = LOG ? fs.createWriteStream(path.join(LOG, 'realtime.jsonl'), { flags: 'a' }) : null;
+    const log = LOG ? fs.createWriteStream(path.join(LOG, REPLAY ? 'replay.jsonl' : 'realtime.jsonl'), { flags: 'a' }) : null;
     const g = geometry(w, h),
         z = vehiclesMask.zone;
     say(
@@ -923,16 +960,25 @@ function controlRefresh() {
         );
 
     if (REPLAY) {
-        for (const file of REPLAY) {
+        let before = null;
+        for (const file of REPLAY[0] === '-' ? fs.readFileSync(0, 'utf8').split('\n').filter(Boolean) : REPLAY) {
             const job = { jpg: fs.readFileSync(file), arrived: Date.now(), stamp: /(\d{14})\.jpg$/.exec(file)?.[1], skipped: 0 };
             let r;
             try {
-                r = await handle(job);
+                // after a gap, nothing to compare with
+                if (before && Math.abs(stampDate(job.stamp) - stampDate(before)) > 600000) ref = ground.grey = null;
+                before = job.stamp;
+                if (PEOPLE_ONLY) {
+                    r = { arrived: new Date(job.arrived).toISOString(), stamp: job.stamp, size: job.jpg.length, skipped: 0, damage: damageOf(await thumbOf(job.jpg)) };
+                    r.damaged = isDamaged(r.damage);
+                    r.tookMs = Date.now() - job.arrived;
+                } else r = await handle(job);
                 if (PEOPLE_TOPIC) await people(job, r);
             } catch (e) {
                 r = { arrived: new Date(job.arrived).toISOString(), stamp: job.stamp, size: job.jpg.length, skipped: 0, error: e.message };
             }
-            for (const l of [line(r), peopleLine(r)]) if (l) say(l);
+            hourly();
+            for (const l of [PEOPLE_ONLY ? null : line(r), peopleLine(r)]) if (l) say(l);
             if (log) log.write(JSON.stringify(r) + '\n');
             count(r);
         }
