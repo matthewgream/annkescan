@@ -33,6 +33,8 @@
 //     side's tank lid, a "car" in one keyframe of a clip but never in all of them, which the rule above
 //     needs. Results already written are checked again whenever the folder changes, so a file dropped in
 //     (or taken out) also corrects the past. The folder is watched, so that is within seconds.
+//   - with control-topic set, only a group that was switched on for the camera when the clip was recorded (see
+//     detection.js; annkescan-realtime takes the requests): the others are ignored, "off".
 //
 // Once a day (report-at, by when the morning's pull is done), a report of the clips done since the last one goes
 // to MQTT (mqtt-server, <mqtt-topic>/<YYYYMMDD>): per camera and in all, the clips, their length, and how many had
@@ -50,6 +52,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const ort = require('onnxruntime-node');
+const { Detection, GROUPS, clipCameras } = require('./detection.js');
 
 // ------------------------------------------------------------------------------------------ config
 
@@ -72,7 +75,6 @@ try {
 }
 const num = (k, d) => (cfg[k] !== undefined && cfg[k] !== '' && !isNaN(Number(cfg[k])) ? Number(cfg[k]) : d);
 
-const GROUPS = ['people', 'animals', 'vehicles'];
 const CAMERAS = Object.entries(cfg) // camera-<name>=<groups to flag>, tiles-<name>=<n>
     .filter(([k, v]) => k.startsWith('camera-') && v)
     .map(([k, v]) => {
@@ -94,6 +96,11 @@ const MQTT_SERVER = cfg['mqtt-server'] || ''; // where the report goes; empty: n
 const MQTT_TOPIC = cfg['mqtt-topic'] || 'camera/detect'; // the report's topic is <topic>/<YYYYMMDD>
 const SCAN_TOPIC = cfg['scan-topic'] ?? 'camera/scan'; // each scan's report (retained), when its clips are done; empty: none
 const REPORT_AT = cfg['report-at'] ?? '06:00'; // the time of day (HH:MM, local) it goes; empty: whenever the clips are done
+// with control, what is looked for at each camera is switched over MQTT (annkescan-realtime takes the requests and keeps
+// it, with each change's time, in CONTROL_STATE): all the groups are detected in every clip, and those off when it was
+// recorded are ignored. Without, only camera-<name>'s groups are
+const CONTROL = !!cfg['control-topic'];
+const detection = new Detection({ file: CONTROL ? cfg['control-state'] || '/var/lib/annkescan/detection.json' : '', cameras: clipCameras(cfg) });
 // the report under way and the day the last one went, so a restart loses neither
 const REPORT_STATE = process.env.STATE_DIRECTORY ? path.join(process.env.STATE_DIRECTORY, 'report.json') : '';
 
@@ -409,13 +416,16 @@ async function keyframes(clip, w, h, bounds, tiles) {
     };
 }
 
-async function detectClip(cam, clip, detector) {
+async function detectClip(cam, clip, detector, stamp) {
     const det = DETECTORS[detector],
         session = await sessionFor(detector);
     const masks = await masksFor(cam);
-    const classes = CLASSES.filter(([, , g]) => cam.groups.includes(g));
+    const groups = CONTROL ? GROUPS : cam.groups;
+    const classes = CLASSES.filter(([, , g]) => groups.includes(g));
+    detection.load();
+    const off = CONTROL ? GROUPS.filter((g) => detection.on(cam.name, g, stamp ? Date.parse(isoOf(stamp)) / 1000 : undefined) === false) : [];
     const { w, h, duration, keys } = await probe(clip);
-    const kf = await keyframes(clip, w, h, masksBounds(masks, cam.groups), cam.tiles);
+    const kf = await keyframes(clip, w, h, masksBounds(masks, groups), cam.tiles);
     const xs = tileStarts(kf.W),
         ys = tileStarts(kf.H);
     const frames = []; // per keyframe, detections in the clip's pixels
@@ -452,6 +462,7 @@ async function detectClip(cam, clip, detector) {
             };
             const screen = screenFor(cam.name, d.group, entry.box);
             if (!inZone(masks, d.group, d.box, w, h)) ignored.push({ ...entry, why: 'zone' });
+            else if (off.includes(d.group)) ignored.push({ ...entry, why: 'off' });
             else if (screen) ignored.push({ ...entry, why: 'screen', screen: screen.file });
             else if (
                 d.group === 'vehicles' &&
@@ -475,6 +486,7 @@ async function detectClip(cam, clip, detector) {
             tiles: cam.tiles,
             duration: round(duration, 1),
             keyframes: frames.length,
+            ...(CONTROL ? { off } : {}),
             seen,
             detections,
             ignored,
@@ -530,7 +542,7 @@ async function doClip({ cam, clip, stamp }) {
         detector = detectorFor(stamp);
     const t0 = Date.now();
     try {
-        const { w, h, result } = await detectClip(cam, clip, detector);
+        const { w, h, result } = await detectClip(cam, clip, detector, stamp);
         if (result.detections.length) await thumbnail(clip, w, h, result.detections, jpg);
         else fs.rmSync(jpg, { force: true });
         writeAtomic(json, JSON.stringify({ ...result, processed: new Date().toISOString() }) + '\n');
@@ -677,7 +689,7 @@ async function sendScan() {
         .sort();
     const message = { at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), from: starts[0] ?? null, to: starts.at(-1) ?? null, cameras };
     const summary = CAMERAS.filter((c) => cameras[c.name])
-        .map((c) => `${c.name} ${counted(cameras[c.name], c.groups)}`)
+        .map((c) => `${c.name} ${counted(cameras[c.name], GROUPS)}`)
         .join('; ');
     try {
         await publish(SCAN_TOPIC, [JSON.stringify(message)], true);
@@ -697,8 +709,8 @@ async function publishReport(r) {
         ...r.total,
         cameras: r.cameras,
         summary: [
-            `all ${counted(r.total, [...new Set(cams.flatMap((c) => c.groups))])}`,
-            ...cams.map((c) => `${c.name} ${counted(r.cameras[c.name], c.groups)}`),
+            `all ${counted(r.total, GROUPS)}`,
+            ...cams.map((c) => `${c.name} ${counted(r.cameras[c.name], GROUPS)}`),
         ].join('\n'),
         people_or_animals: r.total.people + r.total.animals > 0,
     };
@@ -930,9 +942,10 @@ async function scan() {
         for (const clip of TEST_CLIPS) {
             const camName = path.basename(path.dirname(path.dirname(path.resolve(clip))));
             const cam = CAMERAS.find((c) => c.name === camName) || { name: camName, groups: GROUPS, tiles: 1, masks: null, maskStamp: '' };
-            const detector = TEST_MODEL || detectorFor(RE_CLIP.exec(path.basename(clip))?.[1] || '');
+            const stamp = RE_CLIP.exec(path.basename(clip))?.[1],
+                detector = TEST_MODEL || detectorFor(stamp || '');
             const t0 = Date.now(),
-                { result } = await detectClip(cam, clip, detector);
+                { result } = await detectClip(cam, clip, detector, stamp);
             console.log(JSON.stringify({ clip, secs: Math.round((Date.now() - t0) / 1000), ...result }));
         }
         return;
@@ -942,7 +955,8 @@ async function scan() {
             `${DAYS ? `, last ${DAYS} days` : ''}, threshold ${THRESHOLD}, masks ${MASKS || 'none'}, screens ${SCREENS || 'none'}` +
             `, detector yolox${YOLO26_FROM ? `, yolo26 for clips from ${YOLO26_FROM}` : ''}` +
             `, reports ${MQTT_SERVER ? `to ${MQTT_SERVER} ${MQTT_TOPIC}/<day>${REPORT_AT ? ` at ${REPORT_AT}` : ''}` : 'none'}` +
-            `, scans ${MQTT_SERVER && SCAN_TOPIC ? `to ${SCAN_TOPIC}` : 'none'}`
+            `, scans ${MQTT_SERVER && SCAN_TOPIC ? `to ${SCAN_TOPIC}` : 'none'}` +
+            `${CONTROL ? `, switched as in ${detection.file}` : ''}`
     );
     if (MQTT_SERVER) loadReport();
     watchScreens();

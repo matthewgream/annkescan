@@ -4,6 +4,8 @@
 TARGET=annkescan
 REALTIME=annkescan-realtime
 PRUNE=annkeprune
+# its huustool tool
+TOOL=camera
 HOSTNAME:=$(shell hostname)
 CFG_SRC:=$(if $(wildcard $(TARGET).$(HOSTNAME).cfg),$(TARGET).$(HOSTNAME).cfg,$(TARGET).cfg)
 
@@ -35,13 +37,15 @@ $(MODEL_YOLO26):
 node_modules: package.json
 	npm install --no-audit --no-fund --ignore-scripts
 	touch node_modules
-check: $(TARGET) $(REALTIME) $(PRUNE)
+check: $(TARGET) $(REALTIME) $(PRUNE) detection.js $(TOOL).js
 	node --check $(TARGET)
 	node --check $(REALTIME)
+	node --check detection.js
+	node --check $(TOOL).js
 	node --check $(PRUNE)
 	@echo "syntax OK"
 format:
-	prettier --write $(TARGET) $(REALTIME) $(PRUNE)
+	prettier --write $(TARGET) $(REALTIME) $(PRUNE) detection.js $(TOOL).js
 # what annkeprune would remove now, removing nothing (MONTHS=<n>: as if every camera's were n, to look ahead)
 prune-test: $(PRUNE) $(CFG_SRC)
 	./$(PRUNE) $(CFG_SRC) --dry-run $(if $(MONTHS),--months $(MONTHS))
@@ -74,9 +78,12 @@ define install_service_systemd
 endef
 # the tool, its npm dependencies and the models, in DIR_LIB; of ONNX Runtime's prebuilt binaries only
 # linux/x64 is kept (the others are ~240 MB)
-install_target: $(TARGET) $(REALTIME) $(PRUNE) $(MODELS) package.json package-lock.json
+install_target: $(TARGET) $(REALTIME) $(PRUNE) detection.js include/huustool-bridge.js $(MODELS) package.json package-lock.json
 	install -d $(DIR_LIB)/models
+	install -d $(DIR_LIB)/include
 	install -m 755 $(TARGET) $(REALTIME) $(PRUNE) $(DIR_LIB)/
+	install -m 644 detection.js $(DIR_LIB)/
+	install -m 644 include/huustool-bridge.js $(DIR_LIB)/include/
 	install -m 644 package.json package-lock.json $(DIR_LIB)/
 	install -m 644 $(MODELS) $(DIR_LIB)/models/
 	cd $(DIR_LIB) && npm ci --omit=dev --no-audit --no-fund --ignore-scripts
@@ -99,7 +106,12 @@ install_prune: $(PRUNE).service $(PRUNE).timer
 	install -m 644 $(PRUNE).service $(PRUNE).timer $(DIR_SYSTEMD)/
 	systemctl daemon-reload
 	systemctl enable --now $(PRUNE).timer
-install: check install_target install_default install_storage install_service install_realtime install_prune
+# the tool, linked where huustool finds the tools (and ./camera.js runs on its own, after npm install)
+DIR_TOOL=/usr/local/lib/huustool
+install_tool: $(TOOL).js node_modules
+	install -d $(DIR_TOOL)
+	ln -sf $(CURDIR)/$(TOOL).js $(DIR_TOOL)/$(TOOL).js
+install: check install_target install_default install_storage install_service install_realtime install_prune install_tool
 restart:
 	systemctl restart $(INSTALL) $(REALTIME)
 status:

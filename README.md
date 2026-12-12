@@ -78,9 +78,12 @@ local). What it has so far is kept with the day's report, in `report.json`.
 | | |
 |---|---|
 | `annkescan` | the tool (Node; npm dependency `onnxruntime-node`; uses `ffmpeg`, `ffprobe`, and `mosquitto_pub` for the report) |
-| `annkescan-realtime` | the wide camera's stills as they come: vehicles, and people on trial (see [Wide](#wide-realtime)); also needs `mqtt` |
+| `annkescan-realtime` | the wide camera's stills as they come: vehicles, and people on trial (see [Wide](#wide-realtime)); and the requests that switch what is looked for (see [Control](#control)); also needs `mqtt` |
 | `annkescan.service` | the worker, `Nice=19`, `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle` |
 | `annkescan-realtime.service` | it, at the usual priority |
+| `detection.js` | what is looked for at each camera, and the switches: both use it |
+| `camera.js` | a [huustool](#control) tool, and on its own: what is on and off, and switching it |
+| `include/` | the house's request protocol and its tools' library (copied from huusmon) |
 | `annkescan-storage.service` | gate: both need `opt-storage-disk.mount` |
 
 ## What counts
@@ -103,6 +106,49 @@ local). What it has so far is kept with the day's report, in `report.json`.
 - `threshold` (default 0.4) is the score a detection needs. Lowering it on side brought the brick stacks
   and pallets in as "cars" well before it found the dog.
 - **Not a known false positive.** See below.
+- **Not switched off.** See [Control](#control).
+
+## Control
+
+With `control-topic` set (`camera` on workshop), what is looked for can be switched while running, per camera and
+type: people off while you are at home yourselves, say. `annkescan-realtime` takes the requests, for all the
+cameras.
+
+| | |
+|---|---|
+| `camera/detection` | retained: at the start, at each switch, and every `control-refresh` seconds (6 h, on the clock) |
+| `camera/request` | `{"id": "1", "op": "detect", "camera": "front", "type": "people", "on": false}`; `camera` or `type` left out (not both), or `all`: all of them. Also `state`, `ping` and `describe` |
+| `camera/response` | `{"id": "1", "op": "detect", "ok": true, "result": {"switched": [{"camera": "front", "type": "people"}], "detection": {...}, "since": {...}}, "ts": ...}`, or `"ok": false` and `"error"` |
+| `camera/status` | retained: `online`, `offline` |
+
+```json
+{"ts": 1797079995, "reason": "request",
+ "detection": {"front": {"people": false, "animals": true, "vehicles": false},
+               "side": {"people": true, "animals": true, "vehicles": true},
+               "wide": {"people": true, "animals": null, "vehicles": true}},
+ "since": {"front": {"people": 1797079995, "animals": null, "vehicles": null}, ...}}
+```
+
+`true` is looked for, `false` not, and `null` can't be, there. `since` is when it was last switched; `null`, never,
+so it is as `camera-<name>` has it.
+
+- **Clips go by when they were recorded**, not when they are looked at, which is up to some hours later: the
+  switches are kept with their times (`control-state`). Switch people off as you come and on as you leave, and the
+  clips of the time between stay unflagged, whenever they are pulled.
+- **Off is ignored, not lost.** Every group is still detected in a clip; one that was off is listed in `ignored` with
+  `"why": "off"`, and is not in `seen`, the thumbnail, the reports or the notifications. The result's `off` has the
+  groups that were. (So to annkeprune it is a clip with nothing seen.)
+- **On wide**, what is off is not searched for. `camera/wide` then says `"still": "off"` and no vehicle present, and
+  `camera/wide/people` `"still": "off"` and no people. Switched on again, the next still is as the first one: a
+  vehicle that is there is present, and people are found from the one after.
+- It holds over a restart. A switch never made leaves the config's `camera-<name>` as it is.
+
+```sh
+huustool camera                        # what is on and off
+huustool camera detect people off      # at every camera
+huustool camera detect front people on
+huustool camera detect side off        # all of them, at one
+```
 
 ## Detectors
 

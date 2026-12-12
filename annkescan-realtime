@@ -38,14 +38,14 @@
 //     either someone who stood still from one still to the next.
 // Each still, <people-topic> (retained):
 //   {"time": "<still>", "still": "searched", "people": 1, "score": 0.9, "boxes": [[x0, y0, x1, y1]], "last": "<still>"}
-// still is searched, same (nothing unusual), first, damaged or failed; last the last one with people. Those with
+// still is searched, same (nothing unusual), first, off, damaged or failed; last the last one with people. Those with
 // any are kept in <log> as <YYYYMMDD>/<time>-people.jpg: the whole still, and below it a closer view of the surest.
 // Nothing else is told, and camera/wide, the files beside the stills and the vehicles are as they were.
 //
 // Each still, <topic> (retained: it is also the heartbeat, and a restart takes up from it):
 //   {"time": "<still>", "present": true, "since": "<still it changed at>", "movement": false, "still": "same",
 //    "boxes": [[x0, y0, x1, y1], ...]}
-// still is searched, same (unchanged, not searched) or damaged; movement that a vehicle moved in this one
+// still is searched, same (unchanged, not searched), off (vehicles switched off: none present) or damaged; movement that a vehicle moved in this one
 // (one came, or a second beside one parked, or one turning); boxes those last found while present, in the
 // still's pixels. When a vehicle is present or found, <snapshots>/<YYYYMMDD>/snapshot_<time>.json goes beside
 // the still, shaped like the clips' results:
@@ -63,7 +63,8 @@
 //   realtime-in (snapshots), realtime-topic (camera/wide), realtime-snapshots (the archiver's folder; empty: no
 //   files beside the stills), realtime-log (empty: none), realtime-keep (15 minutes; 0: every one),
 //   realtime-people-topic (empty: people are not looked for), realtime-people-threshold (threshold),
-//   realtime-people-searches (3).
+//   realtime-people-searches (3); control-topic (empty: nothing is switched over MQTT, all is as configured),
+//   control-requests (all, read or none), control-state, control-refresh (21600 seconds): see control, below.
 // Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
 //          [--snapshots <dir>] [--log <dir>] [--replay <still.jpg>...]
 //   --replay goes through archived stills, in order, as if they came: nothing is published, and nothing written
@@ -76,6 +77,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const ort = require('onnxruntime-node');
 const mqtt = require('mqtt');
+const { Detection, GROUPS, clipCameras } = require('./detection.js');
+const { Requests, RequestError } = require('./include/huustool-bridge.js');
 
 // ------------------------------------------------------------------------------------------ config
 
@@ -109,6 +112,12 @@ const SNAPSHOTS = opt('snapshots', (!REPLAY && cfg['realtime-snapshots']) || '')
 const LOG = opt('log', (!REPLAY && cfg['realtime-log']) || '');
 const num = (v, d) => (v && !isNaN(Number(v)) ? Number(v) : d);
 const PEOPLE_TOPIC = opt('people-topic', cfg['realtime-people-topic'] || ''); // empty: people are not looked for
+// control: what is looked for at each camera, switched over MQTT (here for the clips' cameras too: annkescan reads it)
+const CONTROL_TOPIC = (!REPLAY && cfg['control-topic']) || ''; // empty: none
+const CONTROL_STATE = cfg['control-state'] || '/var/lib/annkescan/detection.json';
+const CONTROL_REQUESTS = cfg['control-requests'] || 'all';
+const CONTROL_REFRESH = Math.max(60, num(cfg['control-refresh'], 21600)); // seconds
+const WIDE = 'wide';
 const PEOPLE_THRESHOLD = num(cfg['realtime-people-threshold'], THRESHOLD);
 const PEOPLE_SEARCHES = Math.max(1, Math.round(num(cfg['realtime-people-searches'], 3)));
 const KEEP = (cfg['realtime-keep'] && !isNaN(Number(cfg['realtime-keep'])) ? Number(cfg['realtime-keep']) : 15) * 60000;
@@ -498,10 +507,22 @@ async function handle(job) {
     }
     r.damaged = !dims || r.damage.magenta > DAMAGE_MAGENTA || r.damage.flat < DAMAGE_FLAT;
     r.decodeMs = Date.now() - t0;
+    const off = !detection.on(WIDE, 'vehicles');
+    if (off) {
+        // as if none were there; switched on again, the next still is as the first: whatever is found
+        ref = null;
+        if (state.present) state.since = stamp;
+        Object.assign(state, { present: false, boxes: [], seen: 0, leaving: null });
+    }
     if (r.damaged) {
         r.verdict = 'damaged';
         decide(r);
         r.tookMs = Date.now() - job.arrived;
+        return r;
+    }
+    if (off) {
+        Object.assign(r, { verdict: 'off', movement: false, event: null, present: false, since: state.since, tookMs: Date.now() - job.arrived });
+        if (LOG) await draw(frame, g, [], path.join(LOG, 'latest.jpg'), null);
         return r;
     }
     const means = blockMeans(frame, g);
@@ -662,7 +683,10 @@ async function drawPeople(frame, w, h, people, p) {
 
 // the people of a still already looked at for vehicles (r.people); what goes wrong here is only said
 async function people(job, r) {
-    if (r.damaged) r.people = { still: 'damaged' };
+    if (!detection.on(WIDE, 'people')) {
+        ground.grey = null; // nothing to compare the next with, once on again
+        r.people = { still: 'off' };
+    } else if (r.damaged) r.people = { still: 'damaged' };
     else
         try {
             r.people = await lookForPeople(job.jpg);
@@ -684,7 +708,7 @@ async function people(job, r) {
 
 // ------------------------------------------------------------------------------------------ out
 
-const stillOf = (r) => (r.damaged ? 'damaged' : r.yolo26 ? 'searched' : 'same');
+const stillOf = (r) => (r.damaged ? 'damaged' : r.verdict === 'off' ? 'off' : r.yolo26 ? 'searched' : 'same');
 
 // the heartbeat, retained
 const heartbeat = (r) => ({
@@ -797,6 +821,83 @@ function hourly() {
     hour = newStats();
 }
 
+// ------------------------------------------------------------------------------------------ control
+
+// What is looked for at each camera, over MQTT, by the house's request protocol (include/huustool-bridge.js), when
+// <control-topic> is set:
+//   <control-topic>/detection   retained, at the start, at each switch, and every <control-refresh> seconds on the clock:
+//                               {"ts", "reason": "start"|"request"|"refresh",
+//                                "detection": {"front": {"people": true, "animals": true, "vehicles": false}, ...},
+//                                "since": {"front": {"people": <ts>|null, ...}, ...}}
+//                               true: looked for; false: not; null: can't be, there. since: when it was last switched
+//   <control-topic>/status      retained: online / offline (its will)
+//   <control-topic>/request     {"id", "op": "detect", "camera": "front"|"all", "type": "people"|"all", "on": true|false},
+//                               camera or type left out: all of them (not both); {"id", "op": "state"}; ping; describe
+//   <control-topic>/response    {"id", "op", "ok": true, "result": {"switched": [{"camera", "type"}], "detection", "since"}, "ts"}
+// It holds from the next still, and for the clips recorded from then on (see detection.js), and over a restart.
+const detection = new Detection({
+    file: CONTROL_TOPIC ? CONTROL_STATE : '',
+    cameras: { ...clipCameras(cfg), [WIDE]: { people: PEOPLE_TOPIC ? true : null, animals: null, vehicles: true } },
+    log: say,
+});
+const detectionNow = () => ({ detection: detection.each((c, g) => detection.on(c, g)), since: detection.each((c, g) => detection.since(c, g)) });
+let control = null; // { publish(subtopic, payload, retain) }, once there is a connection
+const tellDetection = (reason) => control.publish('detection', { ts: Math.floor(Date.now() / 1000), reason, ...detectionNow() }, true);
+
+// one of them, or all when it is "all" or left out; a type in the singular will do
+function chosen(what, value, all) {
+    if (value === undefined || value === null || value === 'all') return all;
+    const v = { person: 'people', animal: 'animals', vehicle: 'vehicles' }[value] || value;
+    if (!all.includes(v)) throw new RequestError(`no ${what} '${value}' (${all.join(', ')}, all)`);
+    return [v];
+}
+
+async function opDetect({ camera, type, on }) {
+    if (typeof on !== 'boolean') throw new RequestError('on: true or false');
+    const given = (v) => v !== undefined && v !== null;
+    if (!given(camera) && !given(type)) throw new RequestError('a camera, a type, or both (all for all of them)');
+    const cameras = chosen('camera', camera, Object.keys(detection.cameras)),
+        types = chosen('type', type, GROUPS);
+    const cells = cameras.flatMap((c) => types.map((g) => [c, g])).filter(([c, g]) => detection.on(c, g) !== null);
+    if (!cells.length) throw new RequestError(`${types.join(', ')} can't be looked for at ${cameras.join(', ')}`);
+    const switched = detection.set(cells, on);
+    if (switched.length) {
+        say(`detection: ${on ? 'on' : 'off'}: ${switched.map(([c, g]) => `${c} ${g}`).join(', ')}`);
+        tellDetection('request');
+    }
+    return { switched: switched.map(([c, g]) => ({ camera: c, type: g })), ...detectionNow() };
+}
+
+const requests = new Requests({
+    name: 'annkescan',
+    policy: CONTROL_REQUESTS,
+    publish: async (subtopic, payload) => control.publish(subtopic, payload, false),
+    log: say,
+    ops: {
+        state: { args: '', help: 'what is looked for at each camera, and since when', run: async () => detectionNow() },
+        detect: {
+            args: `camera (${Object.keys(detection.cameras).join(', ')}, all), type (${GROUPS.join(', ')}, all), on (true or false); camera or type left out: all`,
+            help: 'look for people, animals or vehicles at a camera, or not: from now on, and for the clips recorded from now on',
+            write: true,
+            run: opDetect,
+        },
+    },
+});
+
+// said again on the clock (UTC 00:00, 06:00, ...), so that it is in each day's archive
+function controlRefresh() {
+    const s = Date.now() / 1000,
+        next = (Math.floor(s / CONTROL_REFRESH) + 1) * CONTROL_REFRESH;
+    setTimeout(
+        () => {
+            control.publish('status', 'online', true);
+            tellDetection('refresh');
+            controlRefresh();
+        },
+        (next - s) * 1000
+    );
+}
+
 // ------------------------------------------------------------------------------------------ main
 
 (async () => {
@@ -845,7 +946,15 @@ function hourly() {
         skipped = 0,
         started = false, // a still has come: what the heartbeat said is no longer wanted
         online = null;
-    const client = mqtt.connect(BROKER, { clientId: `annkescan-realtime-${os.hostname()}-${process.pid}`, reconnectPeriod: 5000 });
+    const client = mqtt.connect(BROKER, {
+        clientId: `annkescan-realtime-${os.hostname()}-${process.pid}`,
+        reconnectPeriod: 5000,
+        ...(CONTROL_TOPIC ? { will: { topic: `${CONTROL_TOPIC}/status`, payload: 'offline', retain: true } } : {}),
+    });
+    control = {
+        publish: (subtopic, payload, retain) => client.publish(`${CONTROL_TOPIC}/${subtopic}`, typeof payload === 'string' ? payload : JSON.stringify(payload), { retain }),
+    };
+    if (CONTROL_TOPIC) controlRefresh();
 
     async function pump() {
         if (busy || !pending) return;
@@ -894,6 +1003,11 @@ function hourly() {
 
     client.on('connect', () => {
         if (online !== true) say('mqtt: connected, waiting for stills');
+        if (CONTROL_TOPIC) {
+            if (requests.enabled) client.subscribe(`${CONTROL_TOPIC}/request`);
+            control.publish('status', 'online', true);
+            if (online === null) tellDetection('start');
+        }
         online = true;
         // the last heartbeat (retained) first, to take up from
         client.subscribe([...(started ? [] : PEOPLE_TOPIC ? [TOPIC, PEOPLE_TOPIC] : [TOPIC]), `${IN}/imagedata`, `${IN}/metadata`]);
@@ -904,7 +1018,8 @@ function hourly() {
     });
     client.on('error', (e) => say(`mqtt: ${e.message}`));
     client.on('message', (topic, payload) => {
-        if (topic === TOPIC) {
+        if (CONTROL_TOPIC && topic === `${CONTROL_TOPIC}/request`) requests.handle(payload.toString()).catch((e) => say(`request: ${e.message}`));
+        else if (topic === TOPIC) {
             if (started) return;
             try {
                 const m = JSON.parse(payload.toString());
@@ -934,6 +1049,7 @@ function hourly() {
     });
     const stop = () => {
         say(summary(total, `since ${total.from.toLocaleString('sv-SE').slice(0, 16)}`));
+        if (CONTROL_TOPIC) control.publish('status', 'offline', true);
         client.end(false, () => process.exit(0));
         setTimeout(() => process.exit(0), 2000);
     };

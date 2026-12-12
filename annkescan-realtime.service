@@ -1,5 +1,5 @@
 [Unit]
-Description=annkescan-realtime - vehicles on the wide camera's stills, as they come
+Description=annkescan-realtime - the wide camera's stills, as they come, and what is looked for at each camera
 Documentation=file:/opt/annkescan/README.md
 Requires=annkescan-storage.service
 After=annkescan-storage.service mosquitto.service
@@ -12,6 +12,8 @@ RestartSec=30s
 # as the stills come: at the usual priority, so ahead of annkescan's clips (idle)
 MemoryMax=1000M
 PrivateTmp=yes
+# what is switched on and off, with the times: annkescan reads it there
+StateDirectory=annkescan
 NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal
