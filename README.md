@@ -6,7 +6,7 @@ left, and one drives the cameras themselves:
 | | |
 |---|---|
 | [annkepull](https://github.com/matthewgream/annkepull) | fetches the event clips from the cameras' SD cards into the archive, every 2 hours by day, 4 by night |
-| **annkescan** | flags the people, animals and vehicles in each clip, with reports to MQTT; and vehicles at the wide camera, as its stills come; and, once they are old, removes the clips with nothing in them (annkeprune) |
+| **annkescan** | flags the people, animals and vehicles in each clip, with reports to MQTT; and vehicles and people at the wide camera, as its stills come, with what is looked for at each camera switched over MQTT; and, once they are old, removes the clips with nothing in them (annkeprune) |
 | [annkeserv](https://github.com/matthewgream/annkeserv) | browses the archive over HTTP, with what annkescan found |
 | [annkemqtt](https://github.com/matthewgream/annkemqtt) | the cameras over MQTT, and back: their alarm (a siren, spoken warnings, a prompt tone) sounded, their white light on for a while, and a recording to their cards, on request, for the house console; and keeps each camera's settings, a snapshot when they change (annkeconf) |
 
@@ -78,7 +78,7 @@ local). What it has so far is kept with the day's report, in `report.json`.
 | | |
 |---|---|
 | `annkescan` | the tool (Node; npm dependency `onnxruntime-node`; uses `ffmpeg`, `ffprobe`, and `mosquitto_pub` for the report) |
-| `annkescan-realtime` | the wide camera's stills as they come: vehicles, and people on trial (see [Wide](#wide-realtime)); and the requests that switch what is looked for (see [Control](#control)); also needs `mqtt` |
+| `annkescan-realtime` | the wide camera's stills as they come: vehicles and people (see [Wide](#wide-realtime)); and the requests that switch what is looked for (see [Control](#control)); also needs `mqtt` |
 | `annkescan.service` | the worker, `Nice=19`, `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle` |
 | `annkescan-realtime.service` | it, at the usual priority |
 | `detection.js` | what is looked for at each camera, and the switches: both use it |
@@ -237,7 +237,7 @@ takes only the `.jpg` stills from the folder. It grew from `widewatch`, a trial 
 until the first van; YOLOX ran beside that for the first hour and was dropped for a "car" at the zone's left
 edge, again and again.
 
-### People (on trial)
+### People
 
 With `realtime-people-topic` set, each still is then searched for people as well, once the vehicles are
 published. They go to their own topic, so `camera/wide`, the results beside the stills and what follows from
@@ -265,8 +265,14 @@ takes about 50 s a still, and finds a tarp and a firepit, so it is searched only
 `realtime.jsonl` has `people` for each still: the blocks changed, the searches, the changes left unsearched, and
 what was found, with those scoring 0.25 to the threshold as `maybe`.
 
-Replayed before the trial, on half an hour of 2026-11-16 (60 stills, two people about): people in 27 stills, 28 in
-all, every one real, the smallest 46 px tall; 1.9 searches and 4.5 s a still on workshop.
+Replayed on archived stills before it went live (2026-12-12):
+
+- Half an hour of 2026-11-16 (60 stills, two people about): people in 27 stills, 28 in all, every one real, the smallest
+  46 px tall; 1.9 searches and 4.5 s a still on workshop.
+- Under three hours of 2026-12-12, in snow and low sun (326 stills): people in 5 stills, 7 in all, the smallest 38 px
+  tall; and 2 stills with false ones, a tree trunk by a blue tarp in flickering light, and a flower bed.
+
+The `screens` below are for the clips; there are none for wide's stills yet.
 
 Archived stills can be gone through in order, as if they came, with nothing published:
 

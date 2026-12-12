@@ -28,7 +28,7 @@
 //     nothing changed is the detector missing a parked car: still present.
 //   - otherwise as it was. On the first still there is no change to go by, so whatever is found.
 //
-// People, when <people-topic> is set (on trial from 2026-12-12), once the vehicles are said, over the rest of the still,
+// People, when <people-topic> is set (from 2026-12-12), once the vehicles are said, over the rest of the still,
 // where <masks>/wide-mask-people[-and-<group>].png (else wide-mask.png) is white:
 //   - they are small (30 to 100 px over most of it), and to search all of it at full size takes ~50 s, and finds
 //     a tarp and a firepit. So only where something changed: blocks whose detail changed, above the still's own
