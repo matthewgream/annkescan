@@ -78,7 +78,7 @@ local). What it has so far is kept with the day's report, in `report.json`.
 | | |
 |---|---|
 | `annkescan` | the tool (Node; npm dependency `onnxruntime-node`; uses `ffmpeg`, `ffprobe`, and `mosquitto_pub` for the report) |
-| `annkescan-realtime` | the wide camera's stills as they come (see [Wide](#wide-realtime)); also needs `mqtt` |
+| `annkescan-realtime` | the wide camera's stills as they come: vehicles, and people on trial (see [Wide](#wide-realtime)); also needs `mqtt` |
 | `annkescan.service` | the worker, `Nice=19`, `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle` |
 | `annkescan-realtime.service` | it, at the usual priority |
 | `annkescan-storage.service` | gate: both need `opt-storage-disk.mount` |
@@ -190,6 +190,43 @@ only the newest waits. It runs at the usual priority, ahead of annkescan's clips
 takes only the `.jpg` stills from the folder. It grew from `widewatch`, a trial run by hand from 2026-10-28
 until the first van; YOLOX ran beside that for the first hour and was dropped for a "car" at the zone's left
 edge, again and again.
+
+### People (on trial)
+
+With `realtime-people-topic` set, each still is then searched for people as well, once the vehicles are
+published. They go to their own topic, so `camera/wide`, the results beside the stills and what follows from
+them are as they were.
+
+People are small there, 30 to 100 px over most of the still, so they are looked for at its full size. All of it
+takes about 50 s a still, and finds a tarp and a firepit, so it is searched only where something changed:
+
+- The zone is `wide-mask-people.png` (or `wide-mask-people-and-animals.png`, or `wide-mask.png`).
+- For each 32 px block of it, the change of its detail since the last good still: how far its pixels' changes
+  are from its mean change, so that the sun coming and going does not count, less the median block's, so that
+  neither does a soft keyframe or snow.
+- A block counts as changed at 10 or more, and at 3 times what is usual for it, which is learned (twigs in the
+  sun, the clock the camera writes). Blocks with a person on them are not learned from.
+- A 640 px search goes around the block that changed most, then around the most of those left, at most
+  `realtime-people-searches` (3).
+- A person counts at `realtime-people-threshold` or better with a changed block under them. So a thing that is
+  always there does not, but nor does someone who stood still from one still to the next.
+
+| | |
+|---|---|
+| `camera/wide/people` | retained, each still: `{"time": "<still>", "still": "searched", "people": 1, "score": 0.9, "boxes": [[3928, 1001, 3977, 1066]], "last": "<last still with any>"}`. `still` is `searched`, `same` (nothing unusual), `first`, `damaged` or `failed`. |
+| `<YYYYMMDD>/<time>-people.jpg` | in `realtime-log`, each still with people: the whole of it with them boxed, and below it a closer view of the surest. annkeserv shows them on the camera's pages. |
+
+`realtime.jsonl` has `people` for each still: the blocks changed, the searches, the changes left unsearched, and
+what was found, with those scoring 0.25 to the threshold as `maybe`.
+
+Replayed before the trial, on half an hour of 2026-11-16 (60 stills, two people about): people in 27 stills, 28 in
+all, every one real, the smallest 46 px tall; 1.9 searches and 4.5 s a still on workshop.
+
+Archived stills can be gone through in order, as if they came, with nothing published:
+
+```sh
+annkescan-realtime /etc/default/annkescan --people-topic x --log /tmp/replay --replay <snapshots>/20261212/snapshot_2026121211*.jpg
+```
 
 ## False positives
 

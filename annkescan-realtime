@@ -28,6 +28,20 @@
 //     nothing changed is the detector missing a parked car: still present.
 //   - otherwise as it was. On the first still there is no change to go by, so whatever is found.
 //
+// People, when <people-topic> is set (on trial from 2026-12-12), once the vehicles are said, over the rest of the still,
+// where <masks>/wide-mask-people[-and-<group>].png (else wide-mask.png) is white:
+//   - they are small (30 to 100 px over most of it), and to search all of it at full size takes ~50 s, and finds
+//     a tarp and a firepit. So only where something changed: blocks whose detail changed, above the still's own
+//     (the median block's) and above what is usual for that block (learned: twigs in the sun, the clock the
+//     camera writes), most first, a search around each until they are all in one, <people-searches> at most.
+//   - a person counts where one of those blocks is under them: so not a thing that is always there, but not
+//     either someone who stood still from one still to the next.
+// Each still, <people-topic> (retained):
+//   {"time": "<still>", "still": "searched", "people": 1, "score": 0.9, "boxes": [[x0, y0, x1, y1]], "last": "<still>"}
+// still is searched, same (nothing unusual), first, damaged or failed; last the last one with people. Those with
+// any are kept in <log> as <YYYYMMDD>/<time>-people.jpg: the whole still, and below it a closer view of the surest.
+// Nothing else is told, and camera/wide, the files beside the stills and the vehicles are as they were.
+//
 // Each still, <topic> (retained: it is also the heartbeat, and a restart takes up from it):
 //   {"time": "<still>", "present": true, "since": "<still it changed at>", "movement": false, "still": "same",
 //    "boxes": [[x0, y0, x1, y1], ...]}
@@ -47,8 +61,13 @@
 //
 // Config: annkescan's (key=value): masks, models, threshold, threads, mqtt-server (default mqtt://localhost),
 //   realtime-in (snapshots), realtime-topic (camera/wide), realtime-snapshots (the archiver's folder; empty: no
-//   files beside the stills), realtime-log (empty: none), realtime-keep (15 minutes; 0: every one).
-// Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--snapshots <dir>] [--log <dir>]
+//   files beside the stills), realtime-log (empty: none), realtime-keep (15 minutes; 0: every one),
+//   realtime-people-topic (empty: people are not looked for), realtime-people-threshold (threshold),
+//   realtime-people-searches (3).
+// Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
+//          [--snapshots <dir>] [--log <dir>] [--replay <still.jpg>...]
+//   --replay goes through archived stills, in order, as if they came: nothing is published, and nothing written
+//   but to --log, when given.
 
 'use strict';
 const fs = require('fs');
@@ -60,7 +79,10 @@ const mqtt = require('mqtt');
 
 // ------------------------------------------------------------------------------------------ config
 
-const args = process.argv.slice(2);
+const argv = process.argv.slice(2);
+// --replay <still>...: archived stills, in order, through the same code; nothing published, nothing written but --log
+const REPLAY = argv.includes('--replay') ? argv.slice(argv.indexOf('--replay') + 1) : null;
+const args = REPLAY ? argv.slice(0, argv.indexOf('--replay')) : argv;
 const opt = (name, d) => {
     const i = args.indexOf(`--${name}`);
     return i < 0 || args[i + 1] === undefined ? d : args[i + 1];
@@ -83,8 +105,12 @@ const THREADS = cfg['threads'] && !isNaN(Number(cfg['threads'])) ? Number(cfg['t
 const BROKER = opt('broker', cfg['mqtt-server'] || 'mqtt://localhost');
 const IN = opt('in', cfg['realtime-in'] || 'snapshots');
 const TOPIC = opt('topic', cfg['realtime-topic'] || 'camera/wide');
-const SNAPSHOTS = opt('snapshots', cfg['realtime-snapshots'] || '');
-const LOG = opt('log', cfg['realtime-log'] || '');
+const SNAPSHOTS = opt('snapshots', (!REPLAY && cfg['realtime-snapshots']) || '');
+const LOG = opt('log', (!REPLAY && cfg['realtime-log']) || '');
+const num = (v, d) => (v && !isNaN(Number(v)) ? Number(v) : d);
+const PEOPLE_TOPIC = opt('people-topic', cfg['realtime-people-topic'] || ''); // empty: people are not looked for
+const PEOPLE_THRESHOLD = num(cfg['realtime-people-threshold'], THRESHOLD);
+const PEOPLE_SEARCHES = Math.max(1, Math.round(num(cfg['realtime-people-searches'], 3)));
 const KEEP = (cfg['realtime-keep'] && !isNaN(Number(cfg['realtime-keep'])) ? Number(cfg['realtime-keep']) : 15) * 60000;
 
 const SIZE = 640; // the models' input, square
@@ -109,6 +135,14 @@ const VEHICLES = [
     [7, 'truck'],
 ];
 const COLOUR = 'magenta';
+
+// people, over the whole still at its full size (they are 30 to 100 px tall over most of it)
+const PERSON = [[0, 'person']];
+const PEOPLE_MAYBE = 0.25; // scores from here to the threshold go in the log, as maybe
+const PEOPLE_CHANGE = 10; // a block's change of detail (of 255), above the still's own, that counts ...
+const PEOPLE_USUAL = 3; // ... and this many times the block's usual (twigs, the clock the camera writes)
+const PEOPLE_LEARN = 0.1; // how quickly a block's usual follows its change
+const PEOPLE_EDGE = 64; // px inside a search's edge that a change must be, so a person there is whole
 
 // ------------------------------------------------------------------------------------------ util
 
@@ -187,14 +221,14 @@ let session;
 
 // end to end (no anchors, no suppression needed): per query, 80 class logits, and a box (centre and size as
 // fractions of the input); boxes in tile pixels
-function decode(outputs) {
+function decode(outputs, classes = VEHICLES, least = THRESHOLD) {
     const logits = outputs.logits.data,
         boxes = outputs.pred_boxes.data,
         found = [];
     for (let q = 0; q < outputs.logits.dims[1]; q++)
-        for (const [id, name] of VEHICLES) {
+        for (const [id, name] of classes) {
             const score = 1 / (1 + Math.exp(-logits[q * 80 + id]));
-            if (score <= THRESHOLD) continue;
+            if (score <= least) continue;
             const x = boxes[q * 4] * SIZE,
                 y = boxes[q * 4 + 1] * SIZE,
                 w = boxes[q * 4 + 2] * SIZE,
@@ -226,17 +260,17 @@ function tileStarts(len) {
 
 // ------------------------------------------------------------------------------------------ zone
 
-const mask = { w: 0, h: 0, bits: null, zone: null }; // the mask at a quarter size, and the bounds of its white (fractions)
+const vehiclesMask = { w: 0, h: 0, bits: null, zone: null }; // the mask at a quarter size, and the bounds of its white (fractions)
 
-async function loadMask() {
-    const [w, h] = (await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', MASK]))
+async function loadMask(file, mask) {
+    const [w, h] = (await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file]))
         .toString()
         .trim()
         .split(',')
         .map(Number);
     mask.w = Math.round(w / 4);
     mask.h = Math.round(h / 4);
-    mask.bits = await run('ffmpeg', ['-v', 'error', '-i', MASK, '-vf', `scale=${mask.w}:${mask.h}:flags=neighbor`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+    mask.bits = await run('ffmpeg', ['-v', 'error', '-i', file, '-vf', `scale=${mask.w}:${mask.h}:flags=neighbor`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
     const z = { x0: 1, y0: 1, x1: 0, y1: 0 };
     for (let y = 0; y < mask.h; y++)
         for (let x = 0; x < mask.w; x++)
@@ -246,13 +280,13 @@ async function loadMask() {
                 z.y0 = Math.min(z.y0, y / mask.h);
                 z.y1 = Math.max(z.y1, (y + 1) / mask.h);
             }
-    if (z.x1 <= z.x0) throw new Error(`${MASK}: no white in it`);
+    if (z.x1 <= z.x0) throw new Error(`${file}: no white in it`);
     mask.zone = z;
     return { w, h };
 }
 
 // the box's bottom centre, in a w x h still, white in the mask
-function inZone(box, w, h) {
+function inZone(box, w, h, mask = vehiclesMask) {
     const x = Math.min(mask.w - 1, Math.max(0, Math.floor((((box[0] + box[2]) / 2) * mask.w) / w)));
     const y = Math.min(mask.h - 1, Math.max(0, Math.floor((box[3] * mask.h) / h)));
     return mask.bits[y * mask.w + x] > 127;
@@ -264,7 +298,7 @@ const geometries = new Map();
 function geometry(w, h) {
     const key = `${w}x${h}`;
     if (geometries.has(key)) return geometries.get(key);
-    const z = mask.zone;
+    const z = vehiclesMask.zone;
     const cx = even(z.x0 * w),
         cy = even(Math.max(0, (z.y0 - MARGIN) * h));
     const cw = Math.min(even((z.x1 - z.x0) * w), w - cx),
@@ -500,6 +534,154 @@ async function handle(job) {
     return r;
 }
 
+// ------------------------------------------------------------------------------------------ people
+
+const peopleMask = { w: 0, h: 0, bits: null, zone: null };
+const ground = { w: 0, h: 0, blocks: [], grey: null, usual: null }; // the last good still (grey, half size), and each block's usual change
+let peopleLast = null; // the last still with people in it
+
+// the camera's mask for people, named as annkescan's: wide-mask-people[-and-<group>].png, else wide-mask.png
+function peopleMaskFile() {
+    const dir = path.dirname(MASK),
+        own = fs.readdirSync(dir).find((n) => /^wide-mask-(.+)\.png$/.exec(n)?.[1].split('-and-').includes('people'));
+    return path.join(dir, own || 'wide-mask.png');
+}
+
+// grey (green will do) at half size, from a BGR frame
+function halfGrey(frame, w, h) {
+    const gw = w >> 1,
+        gh = h >> 1,
+        grey = new Uint8Array(gw * gh);
+    for (let y = 0, o = 0; y < gh; y++)
+        for (let x = 0, i = y * 2 * w * 3 + 1, j = i + w * 3; x < gw; x++, i += 6, j += 6) grey[o++] = (frame[i] + frame[i + 3] + frame[j] + frame[j + 3] + 2) >> 2;
+    return grey;
+}
+
+// each block's change of detail: how far its pixels' changes are from its mean change (so light coming and going
+// does not count), less the still's own (the median: a soft keyframe, snow)
+function detailChange(grey, before, blocks, w) {
+    const gw = w >> 1,
+        B = BLOCK >> 1;
+    const change = blocks.map(([bx, by]) => {
+        const x0 = bx >> 1,
+            y0 = by >> 1;
+        let mean = 0,
+            dev = 0;
+        for (let y = y0; y < y0 + B; y++) for (let i = y * gw + x0, e = i + B; i < e; i++) mean += grey[i] - before[i];
+        mean /= B * B;
+        for (let y = y0; y < y0 + B; y++) for (let i = y * gw + x0, e = i + B; i < e; i++) dev += Math.abs(grey[i] - before[i] - mean);
+        return dev / (B * B);
+    });
+    const own = [...change].sort((a, b) => a - b)[change.length >> 1];
+    return { own, change: change.map((c) => Math.max(0, c - own)) };
+}
+
+// the people in a good still who were not there (or not just there) in the last one: the blocks where more
+// changed than is usual for them, most first, and the detector at full size around those, PEOPLE_SEARCHES at most
+async function lookForPeople(jpg) {
+    const t0 = Date.now(),
+        { w, h } = jpegSize(jpg);
+    const frame = await run('ffmpeg', ['-v', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], jpg);
+    if (frame.length !== w * h * 3) throw new Error(`decoded ${frame.length} bytes, not ${w * h * 3}`);
+    if (ground.w !== w || ground.h !== h) {
+        const blocks = [];
+        for (let y = 0; y + BLOCK <= h; y += BLOCK) for (let x = 0; x + BLOCK <= w; x += BLOCK) if (inZone([x, y, x + BLOCK, y + BLOCK / 2], w, h, peopleMask)) blocks.push([x, y]);
+        Object.assign(ground, { w, h, blocks, grey: null, usual: new Float32Array(blocks.length) });
+    }
+    const { blocks, usual, grey: before } = ground,
+        grey = halfGrey(frame, w, h);
+    ground.grey = grey;
+    const p = { still: 'first', changed: 0, searches: 0, left: 0, found: [], maybe: [], ms: 0 };
+    if (!before) return { ...p, ms: Date.now() - t0 };
+    const { own, change } = detailChange(grey, before, blocks, w);
+    const above = change.map((c, i) => c - Math.max(PEOPLE_CHANGE, PEOPLE_USUAL * usual[i]));
+    const changed = blocks.map((b, i) => [...b, above[i]]).filter((b) => b[2] > 0);
+    p.own = Math.round(own * 10) / 10;
+    p.changed = changed.length;
+    p.still = changed.length ? 'searched' : 'same';
+    // a search around the block that changed most, then around the most of those not well inside one yet
+    const tiles = [],
+        inside = ([bx, by], [tx, ty]) =>
+            bx >= (tx ? tx + PEOPLE_EDGE : 0) &&
+            by >= (ty ? ty + PEOPLE_EDGE : 0) &&
+            bx + BLOCK <= (tx + SIZE < w ? tx + SIZE - PEOPLE_EDGE : w) &&
+            by + BLOCK <= (ty + SIZE < h ? ty + SIZE - PEOPLE_EDGE : h);
+    let left = changed.sort((a, b) => b[2] - a[2]);
+    while (left.length && tiles.length < PEOPLE_SEARCHES) {
+        const at = (v, len) => Math.min(Math.max(0, v + (BLOCK - SIZE) / 2), len - SIZE),
+            tile = [at(left[0][0], w), at(left[0][1], h)];
+        tiles.push(tile);
+        left = left.filter((b) => !inside(b, tile));
+    }
+    p.searches = tiles.length;
+    p.left = left.length;
+    const found = [];
+    for (const [tx, ty] of tiles)
+        for (const d of decode(await session.run({ pixel_values: tensor(frame, w, h, tx, ty) }), PERSON, PEOPLE_MAYBE))
+            found.push({ ...d, box: [d.box[0] + tx, d.box[1] + ty, d.box[2] + tx, d.box[3] + ty] });
+    // one person in two searches may be whole in one and cut by the edge of the other: the better, where either mostly covers the other
+    const kept = [];
+    for (const d of found.sort((a, b) => b.score - a.score)) {
+        const covers = (a, b) =>
+            (Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]))) / Math.min(area(a), area(b));
+        if (inZone(d.box, w, h, peopleMask) && !kept.some((k) => covers(k.box, d.box) >= 0.6)) kept.push(d);
+    }
+    const under = (box, [x, y]) => x < box[2] && x + BLOCK > box[0] && y < box[3] && y + BLOCK > box[1];
+    for (const d of kept) {
+        const one = { score: Math.round(d.score * 100) / 100, box: d.box.map(Math.round), moved: changed.some((b) => under(d.box, b)) };
+        (d.score >= PEOPLE_THRESHOLD ? p.found : p.maybe).push(one);
+    }
+    p.people = p.found.filter((f) => f.moved);
+    // what is usual for each block, but not from people: someone working in one place stays unusual
+    blocks.forEach((b, i) => {
+        if (!p.people.some((f) => under(f.box, b))) usual[i] += PEOPLE_LEARN * (Math.min(change[i], 40) - usual[i]);
+    });
+    p.ms = Date.now() - t0;
+    if (p.people.length && LOG) await drawPeople(frame, w, h, p.people, p);
+    return p;
+}
+
+// the still at <file>: the whole of it, small, with the people ringed; and below it, around the surest, full size
+async function drawPeople(frame, w, h, people, p) {
+    const CW = 960,
+        CH = 540,
+        b = people[0].box;
+    const at = (c, size, len) => Math.round(Math.min(Math.max(0, c - size / 2), len - size)),
+        cx = at((b[0] + b[2]) / 2, CW, w),
+        cy = at((b[1] + b[3]) / 2, CH, h);
+    const box = (by, t, x0 = 0, y0 = 0) =>
+        people.map((f) => `drawbox=x=${f.box[0] - by - x0}:y=${f.box[1] - by - y0}:w=${f.box[2] - f.box[0] + 2 * by}:h=${f.box[3] - f.box[1] + 2 * by}:color=red:t=${t}`).join(',');
+    p.image = await run(
+        'ffmpeg',
+        ['-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', `${w}x${h}`, '-i', '-']
+            .concat(['-filter_complex', `split[a][b];[a]${box(24, 8)},scale=1280:-2[whole];[b]crop=${CW}:${CH}:${cx}:${cy},${box(6, 2, cx, cy)},scale=1280:720[near];[whole][near]vstack`])
+            .concat(['-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', '-']),
+        frame
+    );
+}
+
+// the people of a still already looked at for vehicles (r.people); what goes wrong here is only said
+async function people(job, r) {
+    if (r.damaged) r.people = { still: 'damaged' };
+    else
+        try {
+            r.people = await lookForPeople(job.jpg);
+            if (r.people.people?.length) peopleLast = r.stamp;
+            if (r.people.image) writeAtomic(path.join(LOG, r.stamp.slice(0, 8), `${r.stamp}-people.jpg`), r.people.image);
+        } catch (e) {
+            r.people = { still: 'failed', error: e.message };
+        }
+    delete r.people.image;
+    return {
+        time: r.stamp,
+        still: r.people.still,
+        people: r.people.people?.length || 0,
+        score: r.people.people?.[0]?.score || 0,
+        boxes: r.people.people?.map((f) => f.box) || [],
+        last: peopleLast,
+    };
+}
+
 // ------------------------------------------------------------------------------------------ out
 
 const stillOf = (r) => (r.damaged ? 'damaged' : r.yolo26 ? 'searched' : 'same');
@@ -555,8 +737,20 @@ function line(r) {
     return `${r.stamp} ${zone} | ${shown(r.yolo26)} | ${secs(r.yolo26.ms)} of ${secs(r.tookMs)}${r.skipped ? ` (${r.skipped} skipped before)` : ''}${event}`;
 }
 
+// and, when people are looked for, the stills with any (and those it failed on)
+function peopleLine(r) {
+    const p = r.people;
+    if (p?.error) return `${r.stamp} people: FAILED: ${p.error}`;
+    if (!p?.people?.length) return null;
+    const left = p.left ? `, ${p.left} not searched` : '';
+    return `${r.stamp} people: ${p.people.map((f) => `${f.score.toFixed(2)} (${f.box[3] - f.box[1]} px)`).join(', ')} | ${p.changed} blocks changed, ${p.searches} searches${left} | ${secs(p.ms)}`;
+}
+
 // a summary each hour (of the clock), and at the end
-const newStats = () => ({ from: new Date(), stills: 0, damaged: 0, skipped: 0, errors: 0, done: 0, took: 0, max: 0, searched: 0, arrived: 0, left: 0 });
+const newStats = () => ({
+    ...{ from: new Date(), stills: 0, damaged: 0, skipped: 0, errors: 0, done: 0, took: 0, max: 0, searched: 0, arrived: 0, left: 0 },
+    people: { searched: 0, searches: 0, found: 0, failed: 0, took: 0, max: 0, done: 0 },
+});
 let hour = newStats(),
     total = newStats();
 function count(r) {
@@ -573,13 +767,27 @@ function count(r) {
             s.arrived += r.event === 'arrived';
             s.left += r.event === 'left';
         }
+        const p = r.people;
+        if (p?.still === 'failed') s.people.failed++;
+        else if (p?.ms) {
+            s.people.done++;
+            s.people.took += p.ms;
+            s.people.max = Math.max(s.people.max, p.ms);
+            s.people.searched += p.searches > 0;
+            s.people.searches += p.searches;
+            s.people.found += p.people?.length > 0;
+        }
     }
 }
 function summary(s, what) {
     const each = s.done ? `; ${secs(s.took / s.done)} each (most ${secs(s.max)})` : '';
     return (
         `-- ${what}: ${s.stills} stills (${s.damaged} damaged, ${s.skipped} skipped, ${s.errors} failed), ${s.searched} searched${each}; ` +
-        `${s.arrived} arrived, ${s.left} left; ${state.present ? `present since ${state.since}` : 'none present'}`
+        `${s.arrived} arrived, ${s.left} left; ${state.present ? `present since ${state.since}` : 'none present'}` +
+        (s.people.done || s.people.failed
+            ? `; people in ${s.people.found} (${s.people.searched} searched, ${s.people.searches} searches, ${s.people.failed} failed; ` +
+              `${secs(s.people.took / Math.max(1, s.people.done))} each, most ${secs(s.people.max)})`
+            : '')
     );
 }
 function hourly() {
@@ -592,12 +800,13 @@ function hourly() {
 // ------------------------------------------------------------------------------------------ main
 
 (async () => {
-    const { w, h } = await loadMask();
+    const { w, h } = await loadMask(MASK, vehiclesMask);
     session = await ort.InferenceSession.create(path.join(MODELS, MODEL_FILE), { intraOpNumThreads: THREADS, interOpNumThreads: 1, logSeverityLevel: 3 });
+    if (PEOPLE_TOPIC) await loadMask(peopleMaskFile(), peopleMask);
     if (LOG) fs.mkdirSync(LOG, { recursive: true });
     const log = LOG ? fs.createWriteStream(path.join(LOG, 'realtime.jsonl'), { flags: 'a' }) : null;
     const g = geometry(w, h),
-        z = mask.zone;
+        z = vehiclesMask.zone;
     say(
         `annkescan-realtime: ${BROKER} ${IN}/imagedata -> ${TOPIC}; zone ${path.basename(MASK)} ${Math.round((z.x1 - z.x0) * w)}x${Math.round((z.y1 - z.y0) * h)} at ` +
             `${Math.round(z.x0 * w)},${Math.round(z.y0 * h)} of ${w}x${h}, ${g.cy < Math.round(z.y0 * h) ? `${Math.round(z.y0 * h) - g.cy} px above it, ` : ''}` +
@@ -606,6 +815,29 @@ function hourly() {
     say(
         `annkescan-realtime: ${MODEL_NAME}, ${THREADS} threads, threshold ${THRESHOLD}; results beside the stills in ${SNAPSHOTS || '(none)'}; log in ${LOG || '(none)'}`
     );
+
+    if (PEOPLE_TOPIC)
+        say(
+            `annkescan-realtime: people -> ${PEOPLE_TOPIC}; zone ${path.basename(peopleMaskFile())}, threshold ${PEOPLE_THRESHOLD}, ${PEOPLE_SEARCHES} searches at most, where something changed`
+        );
+
+    if (REPLAY) {
+        for (const file of REPLAY) {
+            const job = { jpg: fs.readFileSync(file), arrived: Date.now(), stamp: /(\d{14})\.jpg$/.exec(file)?.[1], skipped: 0 };
+            let r;
+            try {
+                r = await handle(job);
+                if (PEOPLE_TOPIC) await people(job, r);
+            } catch (e) {
+                r = { arrived: new Date(job.arrived).toISOString(), stamp: job.stamp, size: job.jpg.length, skipped: 0, error: e.message };
+            }
+            for (const l of [line(r), peopleLine(r)]) if (l) say(l);
+            if (log) log.write(JSON.stringify(r) + '\n');
+            count(r);
+        }
+        say(summary(total, 'replayed'));
+        return;
+    }
 
     let busy = false,
         pending = null,
@@ -624,7 +856,7 @@ function hourly() {
         skipped = 0;
         if (!started) {
             started = true;
-            client.unsubscribe(TOPIC);
+            client.unsubscribe(PEOPLE_TOPIC ? [TOPIC, PEOPLE_TOPIC] : TOPIC);
         }
         let r;
         try {
@@ -649,10 +881,11 @@ function hourly() {
             } catch (e) {
                 say(`${r.stamp}: result: ${e.message}`);
             }
+            // the vehicles are said and written by now: people are looked for in the time left before the next still
+            if (PEOPLE_TOPIC) client.publish(PEOPLE_TOPIC, JSON.stringify(await people(job, r)), { retain: true, qos: 0 });
         }
         hourly();
-        const l = line(r);
-        if (l) say(l);
+        for (const l of [line(r), peopleLine(r)]) if (l) say(l);
         if (log) log.write(JSON.stringify(r) + '\n');
         count(r);
         busy = false;
@@ -663,7 +896,7 @@ function hourly() {
         if (online !== true) say('mqtt: connected, waiting for stills');
         online = true;
         // the last heartbeat (retained) first, to take up from
-        client.subscribe(started ? [`${IN}/imagedata`, `${IN}/metadata`] : [TOPIC, `${IN}/imagedata`, `${IN}/metadata`]);
+        client.subscribe([...(started ? [] : PEOPLE_TOPIC ? [TOPIC, PEOPLE_TOPIC] : [TOPIC]), `${IN}/imagedata`, `${IN}/metadata`]);
     });
     client.on('offline', () => {
         if (online !== false) say('mqtt: offline, retrying');
@@ -677,6 +910,13 @@ function hourly() {
                 const m = JSON.parse(payload.toString());
                 Object.assign(state, { present: !!m.present, since: m.since || null, boxes: m.present && Array.isArray(m.boxes) ? m.boxes : [] });
                 say(`annkescan-realtime: taken up from ${m.time}: ${state.present ? `present since ${state.since}` : 'none present'}`);
+            } catch {
+                /* not ours */
+            }
+        } else if (topic === PEOPLE_TOPIC) {
+            if (started) return;
+            try {
+                peopleLast = JSON.parse(payload.toString()).last || null;
             } catch {
                 /* not ours */
             }
