@@ -189,7 +189,8 @@ For each still:
   magenta or purple blocks. It is looked for in the lower two thirds of a small copy of the whole still: a
   fifth or more of it with green under both red and blue (real stills are green, or grey under the IR), or
   flatter than 6 (the mean difference between neighbours, of 255) and either pale (brightness over 100) or all one
-  strong colour. A damaged still is not looked at
+  strong colour; or, however flat, brighter than 205 or a very strong colour (stripes and blocks: the whole, even in
+  sun on snow, are 181 at most). A damaged still is not looked at
   further, nor compared with. Over ten days the damaged had 40% or more magenta or were flatter than 4.1;
   the whole -- day, night, fog -- had none and were 9 or more. (The trial went by size, much smaller than
   the last few: at night in fog whole stills shrink as much, and 45 of its 69 were whole; it missed 2.) Flat alone
@@ -283,6 +284,11 @@ Archived stills can be gone through in order, as if they came, with nothing publ
 ```sh
 annkescan-realtime /etc/default/annkescan --people-topic x --log /tmp/replay --replay <snapshots>/20261212/snapshot_2026121211*.jpg
 ```
+
+`--look vehicles,people,animals` says which to look for (vehicles and people, as live). Animals are looked for at wide
+only so, to see how it does: in the same searches as people, by the same rules, and kept as `<time>-animals.jpg` and
+`.json`. With `--megadetector <file.onnx>`, also by MegaDetector (v1000 spruce, a YOLOv5s for wildlife cameras), over the
+same searches: COCO has no deer, and YOLO26s missed one in full view that this gave 0.91. It calls people animals too.
 
 ## False positives
 
