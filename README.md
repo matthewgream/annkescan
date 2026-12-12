@@ -123,25 +123,25 @@ cameras.
 
 ```json
 {"ts": 1797079995, "reason": "request",
- "detection": {"front": {"people": false, "animals": true, "vehicles": false},
+ "detection": {"front": {"people": false, "animals": true, "vehicles": null},
                "side": {"people": true, "animals": true, "vehicles": true},
                "wide": {"people": true, "animals": null, "vehicles": true}},
  "since": {"front": {"people": 1797079995, "animals": null, "vehicles": null}, ...}}
 ```
 
-`true` is looked for, `false` not, and `null` can't be, there. `since` is when it was last switched; `null`, never,
-so it is as `camera-<name>` has it.
+`true` is looked for, `false` not, and `null` never is, there, and can't be switched on: what `camera-<name>` leaves
+out, such as front's vehicles, and animals at wide. `since` is when it was last switched; `null`, never, so it is on.
 
 - **Clips go by when they were recorded**, not when they are looked at, which is up to some hours later: the
   switches are kept with their times (`control-state`). Switch people off as you come and on as you leave, and the
   clips of the time between stay unflagged, whenever they are pulled.
-- **Off is ignored, not lost.** Every group is still detected in a clip; one that was off is listed in `ignored` with
+- **Off is ignored, not lost.** A group that can be switched is still detected in a clip; one that was off is listed in `ignored` with
   `"why": "off"`, and is not in `seen`, the thumbnail, the reports or the notifications. The result's `off` has the
   groups that were. (So to annkeprune it is a clip with nothing seen.)
 - **On wide**, what is off is not searched for. `camera/wide` then says `"still": "off"` and no vehicle present, and
   `camera/wide/people` `"still": "off"` and no people. Switched on again, the next still is as the first one: a
   vehicle that is there is present, and people are found from the one after.
-- It holds over a restart. A switch never made leaves the config's `camera-<name>` as it is.
+- It holds over a restart.
 
 ```sh
 huustool camera                        # what is on and off

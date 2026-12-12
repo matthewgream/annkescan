@@ -827,7 +827,7 @@ function hourly() {
 // <control-topic> is set:
 //   <control-topic>/detection   retained, at the start, at each switch, and every <control-refresh> seconds on the clock:
 //                               {"ts", "reason": "start"|"request"|"refresh",
-//                                "detection": {"front": {"people": true, "animals": true, "vehicles": false}, ...},
+//                                "detection": {"front": {"people": true, "animals": true, "vehicles": null}, ...},
 //                                "since": {"front": {"people": <ts>|null, ...}, ...}}
 //                               true: looked for; false: not; null: can't be, there. since: when it was last switched
 //   <control-topic>/status      retained: online / offline (its will)

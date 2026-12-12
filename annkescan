@@ -97,8 +97,8 @@ const MQTT_TOPIC = cfg['mqtt-topic'] || 'camera/detect'; // the report's topic i
 const SCAN_TOPIC = cfg['scan-topic'] ?? 'camera/scan'; // each scan's report (retained), when its clips are done; empty: none
 const REPORT_AT = cfg['report-at'] ?? '06:00'; // the time of day (HH:MM, local) it goes; empty: whenever the clips are done
 // with control, what is looked for at each camera is switched over MQTT (annkescan-realtime takes the requests and keeps
-// it, with each change's time, in CONTROL_STATE): all the groups are detected in every clip, and those off when it was
-// recorded are ignored. Without, only camera-<name>'s groups are
+// it, with each change's time, in CONTROL_STATE): camera-<name>'s groups are detected in every clip, and those off when
+// it was recorded are ignored. A group camera-<name> leaves out is never looked for, and can't be switched on
 const CONTROL = !!cfg['control-topic'];
 const detection = new Detection({ file: CONTROL ? cfg['control-state'] || '/var/lib/annkescan/detection.json' : '', cameras: clipCameras(cfg) });
 // the report under way and the day the last one went, so a restart loses neither
@@ -420,12 +420,11 @@ async function detectClip(cam, clip, detector, stamp) {
     const det = DETECTORS[detector],
         session = await sessionFor(detector);
     const masks = await masksFor(cam);
-    const groups = CONTROL ? GROUPS : cam.groups;
-    const classes = CLASSES.filter(([, , g]) => groups.includes(g));
+    const classes = CLASSES.filter(([, , g]) => cam.groups.includes(g));
     detection.load();
-    const off = CONTROL ? GROUPS.filter((g) => detection.on(cam.name, g, stamp ? Date.parse(isoOf(stamp)) / 1000 : undefined) === false) : [];
+    const off = CONTROL ? cam.groups.filter((g) => detection.on(cam.name, g, stamp ? Date.parse(isoOf(stamp)) / 1000 : undefined) === false) : [];
     const { w, h, duration, keys } = await probe(clip);
-    const kf = await keyframes(clip, w, h, masksBounds(masks, groups), cam.tiles);
+    const kf = await keyframes(clip, w, h, masksBounds(masks, cam.groups), cam.tiles);
     const xs = tileStarts(kf.W),
         ys = tileStarts(kf.H);
     const frames = []; // per keyframe, detections in the clip's pixels

@@ -1,8 +1,8 @@
 // detection -- what is looked for at each camera (people, animals, vehicles), switched while running: shared by
 // annkescan-realtime, which takes the requests and writes it, and annkescan, which reads it.
 //
-// Each cell, a camera and a group, is on or off; or null, not looked for there at all. A cell never switched is as
-// the config has it. Each switch is kept with its time, oldest first, in <file>:
+// Each cell, a camera and a group, is on or off; or null, not looked for there at all, and not to be switched on:
+// what the camera's line in the config leaves out. A cell never switched is on. Each switch is kept with its time, oldest first, in <file>:
 //   {"changes": [{"ts": 1797080400, "camera": "front", "group": "people", "on": false}, ...]}
 // because a clip is looked at some time after it was recorded (annkepull brings them every 2 hours or so): what
 // counts for it is what was on when it was recorded, not what is on by then.
@@ -15,21 +15,21 @@ const KEPT = 400 * 86400; // seconds a change is kept (the last of each cell alw
 
 const now = () => Math.floor(Date.now() / 1000);
 
-// the clips' cameras as the config has them: camera-<name>=<groups>
+// the clips' cameras as the config has them: camera-<name>=<groups>; a group left out can't be switched on
 function clipCameras(cfg) {
     return Object.fromEntries(
         Object.entries(cfg)
             .filter(([k, v]) => k.startsWith('camera-') && v)
             .map(([k, v]) => {
                 const groups = v.split(',').map((g) => g.trim());
-                return [k.slice('camera-'.length), Object.fromEntries(GROUPS.map((g) => [g, groups.includes(g)]))];
+                return [k.slice('camera-'.length), Object.fromEntries(GROUPS.map((g) => [g, groups.includes(g) ? true : null]))];
             })
     );
 }
 
 class Detection {
     // file      where the changes are kept; empty: none, and all is as in cameras
-    // cameras   {<camera>: {people: true|false|null, animals: ..., vehicles: ...}}, as the config has them
+    // cameras   {<camera>: {people: true|null, animals: ..., vehicles: ...}}, as the config has them
     constructor({ file, cameras, log = console.log }) {
         Object.assign(this, { file, cameras, log, changes: [], stamp: null });
         this.load();
@@ -61,6 +61,7 @@ class Detection {
 
     // when a cell was last switched; null: never
     since(camera, group) {
+        if ((this.cameras[camera]?.[group] ?? null) === null) return null;
         return this.changes.findLast((c) => c.camera === camera && c.group === group)?.ts ?? null;
     }
 
