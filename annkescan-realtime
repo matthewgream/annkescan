@@ -44,6 +44,11 @@
 // beside it <time>-people.json, as the clips' results: {"camera": "wide", "detections": [{"group", "score", "box"}], ...}.
 // Nothing else is told, and camera/wide, the files beside the stills and the vehicles are as they were.
 //
+// What is in <screens> for this camera is left out (see screens.js; annkeserv writes them): a vehicle as if it were not in
+// the zone; a person or an animal is not told, but its picture is kept, with it as "ignored" in the .json, so that what a
+// place's screen leaves out can be looked over (annkeserv shows it to its admin only). When the screens change, what was
+// found before is gone through again, and a picture with some of its boxes left out, or back, is drawn again.
+//
 // Each still, <topic> (retained: it is also the heartbeat, and a restart takes up from it):
 //   {"time": "<still>", "present": true, "since": "<still it changed at>", "movement": false, "still": "same",
 //    "boxes": [[x0, y0, x1, y1], ...]}
@@ -57,7 +62,7 @@
 // year there are none, so most stills have no file: that it is running is the heartbeat's to say.
 //
 // In <log>: latest.jpg, the last still's zone with the boxes; the stills where something was found, kept like
-// that in <YYYYMMDD>/<time>.jpg, at most one each <keep> minutes while the number of vehicles stays the same (a
+// that in <YYYYMMDD>/<time>.jpg (and .json, as the people's), at most one each <keep> minutes while the number of vehicles stays the same (a
 // parked car is found all day: the archive has every still); and realtime.jsonl, a line per still. The journal
 // gets the stills searched, the damaged, the arrivals and departures, and a summary every hour.
 //
@@ -65,10 +70,10 @@
 //   realtime-in (snapshots), realtime-topic (camera/wide), realtime-snapshots (the archiver's folder; empty: no
 //   files beside the stills), realtime-log (empty: none), realtime-keep (15 minutes; 0: every one),
 //   realtime-people-topic (empty: people are not looked for), realtime-people-threshold (threshold),
-//   realtime-people-searches (3); control-topic (empty: nothing is switched over MQTT, all is as configured),
+//   realtime-people-searches (3); screens (empty: none); control-topic (empty: nothing is switched over MQTT, all is as configured),
 //   control-requests (all, read or none), control-state, control-refresh (21600 seconds): see control, below.
 // Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
-//          [--snapshots <dir>] [--log <dir>] [--look <groups>] [--megadetector <file>]
+//          [--snapshots <dir>] [--log <dir>] [--screens <dir>] [--look <groups>] [--megadetector <file>]
 //          [--replay <still.jpg>...|-]
 //   --replay goes through archived stills (- for a list on stdin), in order, as if they came: nothing is published,
 //   and nothing written but to --log, when given: the stills with something found, as live, and replay.jsonl.
@@ -85,6 +90,7 @@ const { spawn } = require('child_process');
 const ort = require('onnxruntime-node');
 const mqtt = require('mqtt');
 const { Detection, GROUPS, clipCameras } = require('./detection.js');
+const { Screens, SCREENED, affected, rescreened, why } = require('./screens.js');
 const { Requests, RequestError } = require('./include/huustool-bridge.js');
 
 // ------------------------------------------------------------------------------------------ config
@@ -131,6 +137,7 @@ const CONTROL_STATE = cfg['control-state'] || '/var/lib/annkescan/detection.json
 const CONTROL_REQUESTS = cfg['control-requests'] || 'all';
 const CONTROL_REFRESH = Math.max(60, num(cfg['control-refresh'], 21600)); // seconds
 const WIDE = 'wide';
+const SCREENS = opt('screens', cfg['screens'] || ''); // directory of known false positives, the clips' and this camera's (see screens.js); empty: none
 const PEOPLE_THRESHOLD = num(cfg['realtime-people-threshold'], THRESHOLD);
 const PEOPLE_SEARCHES = Math.max(1, Math.round(num(cfg['realtime-people-searches'], 3)));
 const KEEP = (cfg['realtime-keep'] && !isNaN(Number(cfg['realtime-keep'])) ? Number(cfg['realtime-keep']) : 15) * 60000;
@@ -437,7 +444,7 @@ function damageOf(rgb) {
 
 // ------------------------------------------------------------------------------------------ a still
 
-async function detect(frame, g) {
+async function detect(frame, g, stamp) {
     const t0 = Date.now(),
         found = [];
     for (const ty of g.ys)
@@ -449,8 +456,14 @@ async function detect(frame, g) {
                     box: [g.cx + (d.box[0] + tx) * g.sx, g.cy + (d.box[1] + ty) * g.sy, g.cx + (d.box[2] + tx) * g.sx, g.cy + (d.box[3] + ty) * g.sy],
                 });
         }
-    const kept = nms(found).filter((d) => inZone(d.box, g.w, g.h));
-    return { ms: Date.now() - t0, found: kept.map((d) => ({ class: d.name, score: Math.round(d.score * 100) / 100, box: d.box.map(Math.round) })) };
+    const kept = nms(found)
+        .filter((d) => inZone(d.box, g.w, g.h))
+        .map((d) => ({ class: d.name, score: Math.round(d.score * 100) / 100, box: d.box.map(Math.round) }));
+    const screened = kept.flatMap((d) => {
+        const s = screens.find(WIDE, 'vehicles', d.box, stamp);
+        return s ? [{ ...d, ...why(s) }] : [];
+    });
+    return { ms: Date.now() - t0, found: kept.filter((d) => !screened.some((s) => s.box === d.box)), ...(screened.length ? { screened } : {}) };
 }
 
 // the zone at the working size, with the boxes, as a JPEG at <file> (and at <copy>, when given)
@@ -472,6 +485,9 @@ async function draw(frame, g, found, file, copy) {
     writeAtomic(file, jpg);
     if (copy) writeAtomic(copy, jpg);
 }
+
+// known false positives
+const screens = new Screens({ dir: SCREENS, cameras: [WIDE], log: say });
 
 // whether vehicles are present, as of the last still (taken up from the retained <topic> at a restart)
 const state = {
@@ -606,7 +622,7 @@ async function handle(job) {
     } else r.verdict = 'first';
     ref = means;
     if (r.verdict !== 'same' || state.leaving) {
-        r.yolo26 = await detect(frame, g);
+        r.yolo26 = await detect(frame, g, stamp);
         if (changed) for (const f of r.yolo26.found) f.moved = movedIn(f.box, g, changed);
     }
     decide(r, g, changed);
@@ -621,6 +637,7 @@ async function handle(job) {
     const keep = r.kept ? path.join(LOG, stamp.slice(0, 8), `${stamp}.jpg`) : null;
     if (LOG && !REPLAY) await draw(frame, g, found, path.join(LOG, 'latest.jpg'), keep);
     else if (LOG && keep) await draw(frame, g, found, keep);
+    if (LOG && keep) writeAtomic(keep.replace(/\.jpg$/, '.json'), JSON.stringify(vehiclesResult(stamp, dims, r.yolo26)) + '\n');
     return r;
 }
 
@@ -669,8 +686,8 @@ function detailChange(grey, before, blocks, w) {
 
 // the people (and the animals, in a replay that looks for them) in a good still who were not there (or not just there) in
 // the last one: the blocks where more changed than is usual for them, most first, and the detector at full size around
-// those, PEOPLE_SEARCHES at most. of: for each group, {found, maybe, <group>: those found that moved}
-async function lookForPeople(jpg) {
+// those, PEOPLE_SEARCHES at most. of: for each group, {found, maybe, <group>: those found that moved, and no screen leaves out}
+async function lookForPeople(jpg, stamp) {
     const t0 = Date.now(),
         { w, h } = jpegSize(jpg);
     const frame = await run('ffmpeg', ['-v', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], jpg);
@@ -742,17 +759,24 @@ async function lookForPeople(jpg) {
                 moved: n > 0,
                 share: all ? Math.round((n / all) * 100) / 100 : 0,
             };
+            const s = n > 0 && d.counts && screens.find(WIDE, g, one.box, `${stamp}-${g}`);
+            if (s) Object.assign(one, why(s));
             (d.counts ? of.found : of.maybe).push(one);
         }
-        of[g] = of.found.filter((f) => f.moved);
+        of[g] = of.found.filter((f) => f.moved && !f.screen);
     }
-    // what is usual for each block, but not from them: someone working in one place stays unusual
-    const moved = groups.flatMap((g) => p.of[g][g]);
+    // what is usual for each block, but not from them: someone working in one place stays unusual (and what a screen leaves
+    // out too: else its place would soon need more change to be searched, and someone there could be missed)
+    const moved = groups.flatMap((g) => p.of[g].found.filter((f) => f.moved));
     blocks.forEach((b, i) => {
         if (!moved.some((f) => under(f.box, b))) usual[i] += PEOPLE_LEARN * (Math.min(change[i], 40) - usual[i]);
     });
     p.ms = Date.now() - t0;
-    if (LOG) for (const g of groups) if (p.of[g][g].length) p.of[g].image = await drawPeople(frame, w, h, p.of[g][g], SMALL_COLOURS[g]);
+    if (LOG)
+        for (const g of groups) {
+            const drawn = p.of[g][g].length ? p.of[g][g] : p.of[g].found.filter((f) => f.moved); // those left out, when there are no others
+            if (drawn.length) Object.assign(p.of[g], { image: await drawPeople(frame, w, h, drawn, SMALL_COLOURS[g]), frame: [w, h] });
+        }
     return p;
 }
 
@@ -783,19 +807,90 @@ async function drawPeople(frame, w, h, people, colour) {
     );
 }
 
-// what goes beside the picture: as the clips' results (so that it can be a screen, as theirs), with those not moved ignored
+// what goes beside the picture, as the clips' results (so that it can be a screen, as theirs), with those not moved, or left
+// out by a screen, ignored; frame: the still's size, which the boxes are in
+const seenOf = (detections) => {
+    const seen = {};
+    for (const d of detections) seen[d.group] = Math.max(seen[d.group] || 0, d.score);
+    return seen;
+};
+const resultOf = (stamp, model, frame, detections, ignored) => ({
+    version: 1,
+    model,
+    camera: WIDE,
+    time: stamp,
+    frame,
+    seen: seenOf(detections),
+    detections,
+    ignored,
+});
 function peopleResult(stamp, group, of) {
     const entry = ({ class: name, score, box, share }) => ({ group, class: name, score, box, share });
-    return {
-        version: 1,
-        model: MODEL_NAME + (group === 'animals' && megadetector ? `, and ${path.basename(MEGADETECTOR, '.onnx')} (those it found are animal)` : ''),
-        camera: WIDE,
-        time: stamp,
-        seen: { [group]: of[group][0].score },
-        detections: of[group].map(entry),
-        ignored: of.found.filter((f) => !f.moved).map((f) => ({ ...entry(f), why: 'static' })),
-    };
+    return resultOf(
+        stamp,
+        MODEL_NAME + (group === 'animals' && megadetector ? `, and ${path.basename(MEGADETECTOR, '.onnx')} (those it found are animal)` : ''),
+        of.frame,
+        of[group].map(entry),
+        of.found.filter((f) => !f.moved || f.screen).map((f) => ({ ...entry(f), ...(f.screen ? { why: f.why, screen: f.screen } : { why: 'static' }) }))
+    );
 }
+const vehiclesResult = (stamp, { w, h }, { found, screened = [] }) => {
+    const entry = (f) => ({ group: 'vehicles', ...f });
+    return resultOf(stamp, MODEL_NAME, [w, h], found.map(entry), screened.map(entry));
+};
+
+// the screens, when they have changed, applied to what is already in <log>: those that what changed may change, or all of
+// them at the start. A picture is drawn again when what it shows has changed, from the archived still
+const RE_RESULT = /^(\d{14})(?:-(people|animals))?\.json$/;
+let screensApplied = null;
+async function rescreen() {
+    const which = affected(screensApplied, screens.list),
+        some = which && !which.cameras.includes(WIDE) ? (which.results[WIDE] || []).map((n) => `${n}.json`) : null;
+    screensApplied = screens.list;
+    if (!LOG || (some && !some.length)) return;
+    const t0 = Date.now();
+    let checked = 0,
+        changed = 0,
+        drawn = 0;
+    for (const day of (await fs.promises.readdir(LOG)).filter((d) => /^\d{8}$/.test(d))) {
+        if (some && !some.some((n) => n.startsWith(day))) continue;
+        for (const n of (await fs.promises.readdir(path.join(LOG, day))).filter((n) => RE_RESULT.test(n) && (!some || some.includes(n))))
+            try {
+                const file = path.join(LOG, day, n),
+                    [, stamp, group] = RE_RESULT.exec(n),
+                    r = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+                checked++;
+                const { detections, ignored } = rescreened(screens, WIDE, path.basename(n, '.json'), r);
+                detections.sort((a, b) => b.score - a.score);
+                const same = (a, b, of = (d) => d) =>
+                    JSON.stringify(a.map((d) => JSON.stringify(of(d))).sort()) === JSON.stringify(b.map((d) => JSON.stringify(of(d))).sort());
+                if (same(detections, r.detections) && same(ignored, r.ignored || [])) continue;
+                // what the picture shows: those that count, or, when there are none, those left out
+                const shown = (ds, left) => (ds.length ? ds : left.filter((d) => SCREENED.includes(d.why)).sort((a, b) => b.score - a.score)),
+                    now = shown(detections, ignored),
+                    still = path.join(SNAPSHOTS, day, `snapshot_${stamp}.jpg`);
+                if (group && SNAPSHOTS && !same(now, shown(r.detections, r.ignored || []), (d) => d.box) && fs.existsSync(still)) {
+                    const jpg = await fs.promises.readFile(still),
+                        { w, h } = jpegSize(jpg);
+                    const frame = await run('ffmpeg', ['-v', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], jpg);
+                    writeAtomic(file.replace(/\.json$/, '.jpg'), await drawPeople(frame, w, h, now, SMALL_COLOURS[group]));
+                    drawn++;
+                }
+                writeAtomic(file, JSON.stringify({ ...r, seen: seenOf(detections), detections, ignored, screened: new Date().toISOString() }) + '\n');
+                changed++;
+            } catch (e) {
+                say(`screens: ${n}: ${e.message}`);
+            }
+    }
+    if (checked) say(`screens: ${checked} results checked, ${changed} changed, ${drawn} drawn again, in ${secs(Date.now() - t0)}`);
+}
+let rescreening = Promise.resolve(); // one at a time
+const screensChanged = () =>
+    (rescreening = rescreening
+        .then(async () => {
+            if (await screens.fresh()) await rescreen();
+        })
+        .catch((e) => say(`screens: ${e.message}`)));
 
 // the people of a still already looked at for vehicles (r.people; and r.animals); what goes wrong here is only said
 async function people(job, r) {
@@ -805,9 +900,9 @@ async function people(job, r) {
     } else if (r.damaged) r.people = { still: 'damaged' };
     else
         try {
-            const { of, ...looked } = await lookForPeople(job.jpg);
+            const { of, ...looked } = await lookForPeople(job.jpg, r.stamp);
             for (const [group, o] of Object.entries(of)) {
-                const { image, ...found } = o;
+                const { image, frame, ...found } = o;
                 if (group === 'people') Object.assign(looked, found);
                 else r[group] = found;
                 if (!image) continue;
@@ -893,6 +988,10 @@ function peopleLine(r) {
     const found = [
         p?.people?.length && `people: ${of(p.people, () => '')}`,
         r.animals?.animals.length && `animals: ${of(r.animals.animals, (f) => `${f.class} `)}`,
+        of(
+            [...(p?.found || []), ...(r.animals?.found || [])].filter((f) => f.screen),
+            (f) => `${f.why === 'removed' ? 'removed' : 'screened'}: ${f.class} `
+        ),
     ].filter(Boolean);
     if (!found.length) return null;
     const left = p.left ? `, ${p.left} not searched` : '';
@@ -1054,6 +1153,7 @@ function controlRefresh() {
         );
 
     if (REPLAY) {
+        await screens.load();
         let before = null;
         for (const file of REPLAY[0] === '-' ? fs.readFileSync(0, 'utf8').split('\n').filter(Boolean) : REPLAY) {
             const job = { jpg: fs.readFileSync(file), arrived: Date.now(), stamp: /(\d{14})\.jpg$/.exec(file)?.[1], skipped: 0 };
@@ -1086,6 +1186,10 @@ function controlRefresh() {
         return;
     }
 
+    await screens.load();
+    screens.watch(screensChanged);
+    rescreening = rescreen().catch((e) => say(`screens: ${e.message}`)); // behind the stills, as they come
+
     let busy = false,
         pending = null,
         latest = null,
@@ -1114,6 +1218,7 @@ function controlRefresh() {
             started = true;
             client.unsubscribe(PEOPLE_TOPIC ? [TOPIC, PEOPLE_TOPIC] : TOPIC);
         }
+        if (!screens.watching) screensChanged();
         let r;
         try {
             r = await handle(job);

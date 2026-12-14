@@ -37,15 +37,16 @@ $(MODEL_YOLO26):
 node_modules: package.json
 	npm install --no-audit --no-fund --ignore-scripts
 	touch node_modules
-check: $(TARGET) $(REALTIME) $(PRUNE) detection.js $(TOOL).js
+check: $(TARGET) $(REALTIME) $(PRUNE) detection.js screens.js $(TOOL).js
 	node --check $(TARGET)
 	node --check $(REALTIME)
 	node --check detection.js
+	node --check screens.js
 	node --check $(TOOL).js
 	node --check $(PRUNE)
 	@echo "syntax OK"
 format:
-	prettier --write $(TARGET) $(REALTIME) $(PRUNE) detection.js $(TOOL).js
+	prettier --write $(TARGET) $(REALTIME) $(PRUNE) detection.js screens.js $(TOOL).js
 # what annkeprune would remove now, removing nothing (MONTHS=<n>: as if every camera's were n, to look ahead)
 prune-test: $(PRUNE) $(CFG_SRC)
 	./$(PRUNE) $(CFG_SRC) --dry-run $(if $(MONTHS),--months $(MONTHS))
@@ -78,11 +79,11 @@ define install_service_systemd
 endef
 # the tool, its npm dependencies and the models, in DIR_LIB; of ONNX Runtime's prebuilt binaries only
 # linux/x64 is kept (the others are ~240 MB)
-install_target: $(TARGET) $(REALTIME) $(PRUNE) detection.js include/huustool-bridge.js $(MODELS) package.json package-lock.json
+install_target: $(TARGET) $(REALTIME) $(PRUNE) detection.js screens.js include/huustool-bridge.js $(MODELS) package.json package-lock.json
 	install -d $(DIR_LIB)/models
 	install -d $(DIR_LIB)/include
 	install -m 755 $(TARGET) $(REALTIME) $(PRUNE) $(DIR_LIB)/
-	install -m 644 detection.js $(DIR_LIB)/
+	install -m 644 detection.js screens.js $(DIR_LIB)/
 	install -m 644 include/huustool-bridge.js $(DIR_LIB)/include/
 	install -m 644 package.json package-lock.json $(DIR_LIB)/
 	install -m 644 $(MODELS) $(DIR_LIB)/models/

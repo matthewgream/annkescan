@@ -82,6 +82,7 @@ local). What it has so far is kept with the day's report, in `report.json`.
 | `annkescan.service` | the worker, `Nice=19`, `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle` |
 | `annkescan-realtime.service` | it, at the usual priority |
 | `detection.js` | what is looked for at each camera, and the switches: both use it |
+| `screens.js` | the known false positives (see [False positives](#false-positives)): both use it |
 | `camera.js` | a [huustool](#control) tool, and on its own: what is on and off, and switching it |
 | `include/` | the house's request protocol and its tools' library (copied from huusmon) |
 | `annkescan-storage.service` | gate: both need `opt-storage-disk.mount` |
@@ -277,7 +278,9 @@ Replayed on archived stills before it went live (2026-12-12):
 - Under three hours of 2026-12-12, in snow and low sun (326 stills): people in 5 stills, 7 in all, the smallest 38 px
   tall; and 2 stills with false ones, a tree trunk by a blue tarp in flickering light, and a flower bed.
 
-The `screens` below are for the clips; there are none for wide's stills yet.
+The `screens` below are for wide's stills too. A vehicle that one leaves out is as if it were not in the zone. A person (or
+an animal) is not told, but the picture is kept, with it as `ignored` in the `.json`, so that what a screen leaves out can be
+looked over.
 
 Archived stills can be gone through in order, as if they came, with nothing published:
 
@@ -309,18 +312,24 @@ halves it -- a turquoise thing at the back of side's view, 98x29 one day and 131
 0.39.) A person by the lid is a different group, so still counts. A matched detection is listed in
 `ignored` with `"why": "screen"` and the file it matched.
 
+A file with `"only": "<result>"` (`recording_20261213103722`, or for wide's stills `20261211131238-animals`) is for that
+one alone: it is left out there, as `"why": "removed"`, and what is found in that place in others still counts.
+
+annkeserv's admin can make both kinds from its pages, and take them away again (`web-<...>.json`).
+
 When the folder changes, every result already written is checked against it again -- from what the
 result recorded, without detecting again -- so dropping a file in clears the past too, and taking it out
 brings those detections back; thumbnails are redrawn or removed to match. The folder is watched
 (inotify), so that happens within seconds of the change, even when there are no clips to do. Which screens
-the archive was last checked against is kept in `/var/lib/annkescan`, so a restart does not check it all
-again.
+the archive was last checked against is kept in `/var/lib/annkescan`: only what a change may have changed is checked
+(a camera's results, or the one result), and a restart does not check it all again. For wide's stills, annkescan-realtime
+does the same, and draws a picture again, from the archived still, when only some of its boxes are left out.
 
 ## Prune
 
 `annkeprune`, daily (its timer, around 13:00, between annkepull's pulls), removes a camera's clips older than
 `prune-<camera>=<months>` that annkescan checked and found nothing in -- no detections, or only ones left out
-(zone, static, screen). The `.json` stays, as the record that the clip was there, its length and what it was
+(zone, static, screen, removed). The `.json` stays, as the record that the clip was there, its length and what it was
 checked for; clips not checked yet, or with anything seen, are kept whatever their age. Only the cameras
 annkescan checks (`camera-<name>`) with a `prune-<name>` are pruned; others, and top-level files such as the
 wide camera's timelapses, are never touched.
