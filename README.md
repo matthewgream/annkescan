@@ -131,7 +131,8 @@ cameras.
 ```
 
 `true` is looked for, `false` not, and `null` never is, there, and can't be switched on: what `camera-<name>` leaves
-out, such as front's vehicles, and animals at wide. `since` is when it was last switched; `null`, never, so it is on.
+out, such as front's vehicles, and at wide, people without `realtime-people-topic` and animals without
+`realtime-animals-topic`. `since` is when it was last switched; `null`, never, so it is on.
 
 - **Clips go by when they were recorded**, not when they are looked at, which is up to some hours later: the
   switches are kept with their times (`control-state`). Switch people off as you come and on as you leave, and the
@@ -140,7 +141,7 @@ out, such as front's vehicles, and animals at wide. `since` is when it was last 
   `"why": "off"`, and is not in `seen`, the thumbnail, the reports or the notifications. The result's `off` has the
   groups that were. (So to annkeprune it is a clip with nothing seen.)
 - **On wide**, what is off is not searched for. `camera/wide` then says `"still": "off"` and no vehicle present, and
-  `camera/wide/people` `"still": "off"` and no people. Switched on again, the next still is as the first one: a
+  `camera/wide/people` (and `/animals`) `"still": "off"` and none. Switched on again, the next still is as the first one: a
   vehicle that is there is present, and people are found from the one after.
 - It holds over a restart.
 
@@ -296,10 +297,23 @@ falling in the IR at night, as big as a search (640), and trunks and a flower be
 up to 0.77; 0.9 there). Both are kept as the screens' are (`"why": "size"`, `"area"`), and what was found before goes
 through them again at each start.
 
-`--look vehicles,people,animals` says which to look for (vehicles and people, as live). Animals are looked for at wide
-only so, to see how it does: in the same searches as people, by the same rules, and kept as `<time>-animals.jpg` and
-`.json`. With `--megadetector <file.onnx>`, also by MegaDetector (v1000 spruce, a YOLOv5s for wildlife cameras), over the
-same searches: COCO has no deer, and YOLO26s missed one in full view that this gave 0.91. It calls people animals too.
+`--look vehicles,people,animals` says which to look for in a replay (as live: vehicles and people, and animals with
+`realtime-animals-topic`); `--megadetector <file.onnx>` in place of `realtime-megadetector`.
+
+### Animals
+
+With `realtime-animals-topic` set (and `realtime-people-topic`: it is the same searches), animals are looked for too,
+by the same rules as people, and with the two of their own above; on workshop since 2026-12-15, after two weeks of
+wide's stills were gone through for them and looked over. By YOLO26s's animals (bird, cat, dog, horse, sheep, cow), and
+with `realtime-megadetector`, by MegaDetector's: v1000 spruce, a YOLOv5s for wildlife cameras (AGPL, so not in this
+repo: the ONNX inside `MDv1000-spruce.bq` of huggingface's boquila/megadetector-v1000), about 1.2 s more a search. COCO
+has no deer, and YOLO26s missed one in full view that MegaDetector gave 0.91. It calls people animals too. They can be
+switched off and on at wide as people can (`huustool camera detect wide animals off`).
+
+| | |
+|---|---|
+| `camera/wide/animals` | retained, each still, as the people's: `{"time", "still", "animals": 1, "score": 0.91, "boxes": [...], "last"}` |
+| `<YYYYMMDD>/<time>-animals.jpg`, `.json` | in `realtime-log`, as the people's, in yellow |
 
 ## False positives
 

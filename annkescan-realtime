@@ -43,6 +43,9 @@
 // any are kept in <log> as <YYYYMMDD>/<time>-people.jpg: the whole still, and below it a closer view of the surest; and
 // beside it <time>-people.json, as the clips' results: {"camera": "wide", "detections": [{"group", "score", "box"}], ...}.
 // Nothing else is told, and camera/wide, the files beside the stills and the vehicles are as they were.
+// Animals, with <animals-topic> (in the same searches, so with people's too): the same to it, {"animals": 1, ...}, and
+// <time>-animals.jpg and .json; by YOLO26s's animals (bird, cat, dog, horse, sheep, cow), and with <megadetector>, by
+// MegaDetector's (COCO has no deer). Each of people and animals can be switched off (control, below).
 //
 // What is in <screens> for this camera is left out (see screens.js; annkeserv writes them): a vehicle as if it were not in
 // the zone; a person or an animal is not told, but its picture is kept, with it as "ignored" in the .json, so that what a
@@ -73,7 +76,8 @@
 //   realtime-in (snapshots), realtime-topic (camera/wide), realtime-snapshots (the archiver's folder; empty: no
 //   files beside the stills), realtime-log (empty: none), realtime-keep (15 minutes; 0: every one),
 //   realtime-people-topic (empty: people are not looked for), realtime-people-threshold (threshold),
-//   realtime-people-searches (3); realtime-animals-largest (px; empty: any size), realtime-animals-areas
+//   realtime-people-searches (3); realtime-animals-topic (empty: animals are not looked for), realtime-megadetector
+//   (the ONNX file; empty: YOLO26s's animals alone); realtime-animals-largest (px; empty: any size), realtime-animals-areas
 //   (x0,y0,x1,y1:<score> [...], a box's centre inside: it needs that score there); screens (empty: none); control-topic (empty: nothing is switched over MQTT, all is as configured),
 //   control-requests (all, read or none), control-state, control-refresh (21600 seconds): see control, below.
 // Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
@@ -81,10 +85,9 @@
 //          [--replay <still.jpg>...|-]
 //   --replay goes through archived stills (- for a list on stdin), in order, as if they came: nothing is published,
 //   and nothing written but to --log, when given: the stills with something found, as live, and replay.jsonl.
-//   --look vehicles,people,animals: which of them to look for (vehicles,people, as live). Animals only so, to see how
-//   it does: in the same searches as people, and by the same rules; kept as <time>-animals.jpg and .json.
-//   --megadetector <file.onnx>: MegaDetector (v1000 spruce: YOLOv5s, for wildlife cameras) over the same searches, its
-//   animals with the others: COCO has no deer, and YOLO26s misses them.
+//   --look vehicles,people,animals: which of them to look for (as live: vehicles,people, and animals with
+//   realtime-animals-topic). --megadetector <file.onnx>: in place of realtime-megadetector (v1000 spruce: YOLOv5s, for
+//   wildlife cameras) over the same searches, its animals with the others: COCO has no deer, and YOLO26s misses them.
 
 'use strict';
 const fs = require('fs');
@@ -129,12 +132,17 @@ const SNAPSHOTS = opt('snapshots', (!REPLAY && cfg['realtime-snapshots']) || '')
 const LOG = opt('log', (!REPLAY && cfg['realtime-log']) || '');
 const num = (v, d) => (v && !isNaN(Number(v)) ? Number(v) : d);
 const PEOPLE_TOPIC = opt('people-topic', cfg['realtime-people-topic'] || ''); // empty: people are not looked for
-const LOOK = ((REPLAY && opt('look', '')) || 'vehicles,people').split(',').map((g) => g.trim()); // animals: in a replay only
+const ANIMALS_TOPIC = (!REPLAY && opt('animals-topic', cfg['realtime-animals-topic'] || '')) || ''; // empty: animals are not looked for (but in a replay, with --look)
+const LOOK = ((REPLAY && opt('look', '')) || `vehicles,people${ANIMALS_TOPIC ? ',animals' : ''}`).split(',').map((g) => g.trim());
 if (LOOK.some((g) => !GROUPS.includes(g))) {
     console.error(`annkescan-realtime: --look: of ${GROUPS.join(', ')}`);
     process.exit(1);
 }
-const MEGADETECTOR = (REPLAY && LOOK.includes('animals') && opt('megadetector', '')) || '';
+const MEGADETECTOR = (LOOK.includes('animals') && opt('megadetector', cfg['realtime-megadetector'] || '')) || '';
+if (ANIMALS_TOPIC && !PEOPLE_TOPIC) {
+    console.error('annkescan-realtime: realtime-animals-topic: animals are looked for in the people searches, so realtime-people-topic too');
+    process.exit(1);
+}
 // control: what is looked for at each camera, switched over MQTT (here for the clips' cameras too: annkescan reads it)
 const CONTROL_TOPIC = (!REPLAY && cfg['control-topic']) || ''; // empty: none
 const CONTROL_STATE = cfg['control-state'] || '/var/lib/annkescan/detection.json';
@@ -675,7 +683,8 @@ async function handle(job) {
 
 const peopleMask = { w: 0, h: 0, bits: null, zone: null };
 const ground = { w: 0, h: 0, blocks: [], grey: null, usual: null }; // the last good still (grey, half size), and each block's usual change
-let peopleLast = null; // the last still with people in it
+const last = { people: null, animals: null }; // the last still with people in it, with animals
+const TAKEN_UP = [TOPIC, PEOPLE_TOPIC, ANIMALS_TOPIC].filter(Boolean); // retained: what was said last, to take up from
 
 // the camera's mask for people, named as annkescan's: wide-mask-people[-and-<group>].png, else wide-mask.png
 function peopleMaskFile() {
@@ -714,10 +723,10 @@ function detailChange(grey, before, blocks, w) {
     return { own, change: change.map((c) => Math.max(0, c - own)) };
 }
 
-// the people (and the animals, in a replay that looks for them) in a good still who were not there (or not just there) in
+// the people (and the animals, when they are looked for: groups) in a good still who were not there (or not just there) in
 // the last one: the blocks where more changed than is usual for them, most first, and the detector at full size around
 // those, PEOPLE_SEARCHES at most. of: for each group, {found, maybe, <group>: those found that moved, and no screen leaves out}
-async function lookForPeople(jpg, stamp) {
+async function lookForPeople(jpg, stamp, groups) {
     const t0 = Date.now(),
         { w, h } = jpegSize(jpg);
     const frame = await run('ffmpeg', ['-v', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], jpg);
@@ -731,7 +740,6 @@ async function lookForPeople(jpg, stamp) {
     const { blocks, usual, grey: before } = ground,
         grey = halfGrey(frame, w, h);
     ground.grey = grey;
-    const groups = Object.keys(SMALL).filter((g) => LOOK.includes(g));
     const p = { still: 'first', changed: 0, searches: 0, left: 0, ms: 0, of: Object.fromEntries(groups.map((g) => [g, { found: [], maybe: [], [g]: [] }])) };
     if (!before) return { ...p, ms: Date.now() - t0 };
     const { own, change } = detailChange(grey, before, blocks, w);
@@ -766,7 +774,7 @@ async function lookForPeople(jpg, stamp) {
                 g,
                 decode(outputs, SMALL[g], PEOPLE_MAYBE).map((d) => ({ ...d, counts: d.score >= PEOPLE_THRESHOLD }))
             );
-        if (megadetector) add('animals', decodeMega(Object.values(await megadetector.run({ images: input }))[0]));
+        if (megadetector && groups.includes('animals')) add('animals', decodeMega(Object.values(await megadetector.run({ images: input }))[0]));
     }
     const covers = (a, b) =>
         (Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]))) / Math.min(area(a), area(b));
@@ -926,15 +934,18 @@ const screensChanged = () =>
         })
         .catch((e) => say(`screens: ${e.message}`)));
 
-// the people of a still already looked at for vehicles (r.people; and r.animals); what goes wrong here is only said
+// the people of a still already looked at for vehicles (r.people; and the animals, r.animals, in the same searches); what
+// goes wrong here is only said. What goes to each one's topic: {people: {time, still, people, score, boxes, last}, animals: ...}
+const looking = (g) => LOOK.includes(g) && !!(detection.on(WIDE, g) ?? REPLAY); // in a replay, as --look says
 async function people(job, r) {
-    if (!detection.on(WIDE, 'people')) {
+    const groups = ['people', 'animals'].filter(looking);
+    if (!groups.length) {
         ground.grey = null; // nothing to compare the next with, once on again
         r.people = { still: 'off' };
     } else if (r.damaged) r.people = { still: 'damaged' };
     else
         try {
-            const { of, ...looked } = await lookForPeople(job.jpg, r.stamp);
+            const { of, ...looked } = await lookForPeople(job.jpg, r.stamp, groups);
             for (const [group, o] of Object.entries(of)) {
                 const { image, frame, ...found } = o;
                 if (group === 'people') Object.assign(looked, found);
@@ -945,18 +956,20 @@ async function people(job, r) {
                 writeAtomic(`${file}.json`, JSON.stringify(peopleResult(r.stamp, group, o)) + '\n');
             }
             r.people = looked;
-            if (looked.people?.length) peopleLast = r.stamp;
+            if (looked.people?.length) last.people = r.stamp;
+            if (r.animals?.animals.length) last.animals = r.stamp;
         } catch (e) {
             r.people = { still: 'failed', error: e.message };
         }
-    return {
+    const told = (g, list) => ({
         time: r.stamp,
-        still: r.people.still,
-        people: r.people.people?.length || 0,
-        score: r.people.people?.[0]?.score || 0,
-        boxes: r.people.people?.map((f) => f.box) || [],
-        last: peopleLast,
-    };
+        still: groups.includes(g) || ['damaged', 'failed'].includes(r.people.still) ? r.people.still : 'off',
+        [g]: list?.length || 0,
+        score: list?.[0]?.score || 0,
+        boxes: list?.map((f) => f.box) || [],
+        last: last[g],
+    });
+    return { people: told('people', r.people.people), animals: told('animals', r.animals?.animals) };
 }
 
 // ------------------------------------------------------------------------------------------ out
@@ -1100,7 +1113,7 @@ function hourly() {
 // It holds from the next still, and for the clips recorded from then on (see detection.js), and over a restart.
 const detection = new Detection({
     file: CONTROL_TOPIC ? CONTROL_STATE : '',
-    cameras: { ...clipCameras(cfg), [WIDE]: { people: PEOPLE_TOPIC ? true : null, animals: null, vehicles: true } },
+    cameras: { ...clipCameras(cfg), [WIDE]: { people: PEOPLE_TOPIC ? true : null, animals: ANIMALS_TOPIC ? true : null, vehicles: true } },
     log: say,
 });
 const detectionNow = () => ({ detection: detection.each((c, g) => detection.on(c, g)), since: detection.each((c, g) => detection.since(c, g)) });
@@ -1183,7 +1196,7 @@ function controlRefresh() {
 
     if (PEOPLE_TOPIC)
         say(
-            `annkescan-realtime: ${LOOK.includes('animals') ? 'animals, ' : ''}people -> ${PEOPLE_TOPIC}; zone ${path.basename(peopleMaskFile())}, threshold ${PEOPLE_THRESHOLD}, ${PEOPLE_SEARCHES} searches at most, where something changed`
+            `annkescan-realtime: people -> ${PEOPLE_TOPIC}${ANIMALS_TOPIC ? `, animals -> ${ANIMALS_TOPIC}` : LOOK.includes('animals') ? ', animals' : ''}${MEGADETECTOR ? ` (and ${path.basename(MEGADETECTOR, '.onnx')})` : ''}; zone ${path.basename(peopleMaskFile())}, threshold ${PEOPLE_THRESHOLD}, ${PEOPLE_SEARCHES} searches at most, where something changed`
         );
     if (ANIMALS_LARGEST < Infinity || ANIMALS_AREAS.length)
         say(
@@ -1259,7 +1272,7 @@ function controlRefresh() {
         skipped = 0;
         if (!started) {
             started = true;
-            client.unsubscribe(PEOPLE_TOPIC ? [TOPIC, PEOPLE_TOPIC] : TOPIC);
+            client.unsubscribe(TAKEN_UP);
         }
         if (!screens.watching) screensChanged();
         let r;
@@ -1286,7 +1299,11 @@ function controlRefresh() {
                 say(`${r.stamp}: result: ${e.message}`);
             }
             // the vehicles are said and written by now: people are looked for in the time left before the next still
-            if (PEOPLE_TOPIC) client.publish(PEOPLE_TOPIC, JSON.stringify(await people(job, r)), { retain: true, qos: 0 });
+            if (PEOPLE_TOPIC) {
+                const told = await people(job, r);
+                client.publish(PEOPLE_TOPIC, JSON.stringify(told.people), { retain: true, qos: 0 });
+                if (ANIMALS_TOPIC) client.publish(ANIMALS_TOPIC, JSON.stringify(told.animals), { retain: true, qos: 0 });
+            }
         }
         hourly();
         for (const l of [line(r), peopleLine(r)]) if (l) say(l);
@@ -1305,7 +1322,7 @@ function controlRefresh() {
         }
         online = true;
         // the last heartbeat (retained) first, to take up from
-        client.subscribe([...(started ? [] : PEOPLE_TOPIC ? [TOPIC, PEOPLE_TOPIC] : [TOPIC]), `${IN}/imagedata`, `${IN}/metadata`]);
+        client.subscribe([...(started ? [] : TAKEN_UP), `${IN}/imagedata`, `${IN}/metadata`]);
     });
     client.on('offline', () => {
         if (online !== false) say('mqtt: offline, retrying');
@@ -1323,10 +1340,10 @@ function controlRefresh() {
             } catch {
                 /* not ours */
             }
-        } else if (topic === PEOPLE_TOPIC) {
+        } else if (topic === PEOPLE_TOPIC || topic === ANIMALS_TOPIC) {
             if (started) return;
             try {
-                peopleLast = JSON.parse(payload.toString()).last || null;
+                last[topic === PEOPLE_TOPIC ? 'people' : 'animals'] = JSON.parse(payload.toString()).last || null;
             } catch {
                 /* not ours */
             }
