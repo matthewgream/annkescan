@@ -47,6 +47,20 @@
 // <time>-animals.jpg and .json; by YOLO26s's animals (bird, cat, dog, horse, sheep, cow), and with <megadetector>, by
 // MegaDetector's (COCO has no deer). Each of people and animals can be switched off (control, below).
 //
+// Movement on the path, with <path-topic> (from 2026-12-15; with people's, as it is their change blocks): where people
+// walk too far off for the models (the far path by the fence: about 23 px tall, behind posts and birches, and given under
+// 0.12), the change itself, in daylight (the camera in colour: under the IR, the path's far end is noise), where
+// <masks>/wide-mask-path.png is white:
+//   - a still counts for it when its path blocks changed (over every block's own bar) by PATH_CHANGE or more, those
+//     that did PATH_NOISY times or more in the day before left out (branches over the path, in the wind); and not when
+//     more than PATH_WIND blocks changed over the whole zone (the wind in all the trees).
+//   - a passing is such stills less than PATH_WITHIN apart, and counts once its change has moved PATH_ALONG or more
+//     (a branch tip flickers in one place); from then on, each still of it with change is told, and kept as
+//     <time>-path.jpg and .json, as people's (its score: the most a block changed, of 100).
+//   - replayed over 2026-12-01 to 12-15: 18 passings in daylight, 13 of them people (5 the models had missed), 1 a
+//     vehicle maybe, 3 false (the wind in the birches and the oak), 1 on damaged stills (not searched live).
+// Each still, <path-topic> (retained): {"time", "still", "path": 1, "score", "boxes", "since": "<the passing's first>",
+// "last"}, still as people's, or night, or wind (left out).
 // What is in <screens> for this camera is left out (see screens.js; annkeserv writes them): a vehicle as if it were not in
 // the zone; a person or an animal is not told, but its picture is kept, with it as "ignored" in the .json, so that what a
 // place's screen leaves out can be looked over (annkeserv shows it to its admin only). When the screens change, what was
@@ -78,15 +92,16 @@
 //   realtime-people-topic (empty: people are not looked for), realtime-people-threshold (threshold),
 //   realtime-people-searches (3); realtime-animals-topic (empty: animals are not looked for), realtime-megadetector
 //   (the ONNX file; empty: YOLO26s's animals alone); realtime-animals-largest (px; empty: any size), realtime-animals-areas
-//   (x0,y0,x1,y1:<score> [...], a box's centre inside: it needs that score there); screens (empty: none); control-topic (empty: nothing is switched over MQTT, all is as configured),
+//   (x0,y0,x1,y1:<score> [...], a box's centre inside: it needs that score there); realtime-path-topic (empty: the
+//   path is not watched); screens (empty: none); control-topic (empty: nothing is switched over MQTT, all is as configured),
 //   control-requests (all, read or none), control-state, control-refresh (21600 seconds): see control, below.
 // Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
 //          [--snapshots <dir>] [--log <dir>] [--screens <dir>] [--look <groups>] [--megadetector <file>]
 //          [--replay <still.jpg>...|-]
 //   --replay goes through archived stills (- for a list on stdin), in order, as if they came: nothing is published,
 //   and nothing written but to --log, when given: the stills with something found, as live, and replay.jsonl.
-//   --look vehicles,people,animals: which of them to look for (as live: vehicles,people, and animals with
-//   realtime-animals-topic). --megadetector <file.onnx>: in place of realtime-megadetector (v1000 spruce: YOLOv5s, for
+//   --look vehicles,people,animals,path: which of them to look for (as live: vehicles,people, and animals with
+//   realtime-animals-topic, path with realtime-path-topic). --megadetector <file.onnx>: in place of realtime-megadetector (v1000 spruce: YOLOv5s, for
 //   wildlife cameras) over the same searches, its animals with the others: COCO has no deer, and YOLO26s misses them.
 
 'use strict';
@@ -133,7 +148,8 @@ const LOG = opt('log', (!REPLAY && cfg['realtime-log']) || '');
 const num = (v, d) => (v && !isNaN(Number(v)) ? Number(v) : d);
 const PEOPLE_TOPIC = opt('people-topic', cfg['realtime-people-topic'] || ''); // empty: people are not looked for
 const ANIMALS_TOPIC = (!REPLAY && opt('animals-topic', cfg['realtime-animals-topic'] || '')) || ''; // empty: animals are not looked for (but in a replay, with --look)
-const LOOK = ((REPLAY && opt('look', '')) || `vehicles,people${ANIMALS_TOPIC ? ',animals' : ''}`).split(',').map((g) => g.trim());
+const PATH_TOPIC = (!REPLAY && opt('path-topic', cfg['realtime-path-topic'] || '')) || ''; // empty: the path is not watched (but in a replay, with --look)
+const LOOK = ((REPLAY && opt('look', '')) || `vehicles,people${ANIMALS_TOPIC ? ',animals' : ''}${PATH_TOPIC ? ',path' : ''}`).split(',').map((g) => g.trim());
 if (LOOK.some((g) => !GROUPS.includes(g))) {
     console.error(`annkescan-realtime: --look: of ${GROUPS.join(', ')}`);
     process.exit(1);
@@ -141,6 +157,10 @@ if (LOOK.some((g) => !GROUPS.includes(g))) {
 const MEGADETECTOR = (LOOK.includes('animals') && opt('megadetector', cfg['realtime-megadetector'] || '')) || '';
 if (ANIMALS_TOPIC && !PEOPLE_TOPIC) {
     console.error('annkescan-realtime: realtime-animals-topic: animals are looked for in the people searches, so realtime-people-topic too');
+    process.exit(1);
+}
+if (PATH_TOPIC && !PEOPLE_TOPIC) {
+    console.error("annkescan-realtime: realtime-path-topic: the path is watched by the people's change blocks, so realtime-people-topic too");
     process.exit(1);
 }
 // control: what is looked for at each camera, switched over MQTT (here for the clips' cameras too: annkescan reads it)
@@ -222,7 +242,7 @@ const SMALL = {
         [19, 'cow'],
     ],
 };
-const SMALL_COLOURS = { people: 'red', animals: 'yellow' }; // as the clips'
+const SMALL_COLOURS = { people: 'red', animals: 'yellow', path: 'cyan' }; // as the clips' (and the path's)
 const PEOPLE_MAYBE = 0.25; // scores from here to the threshold go in the log, as maybe
 const PEOPLE_CHANGE = 10; // a block's change of detail (of 255), above the still's own, that counts ...
 const PEOPLE_USUAL = 3; // ... and this many times the block's usual (twigs, the clock the camera writes)
@@ -233,6 +253,13 @@ const MEGA_THRESHOLD = 0.25;
 const MEGA_LARGEST = 400; // px
 const MEGA_MAYBE = 0.1;
 const PEOPLE_EDGE = 64; // px inside a search's edge that a change must be, so a person there is whole
+// the path's (see the top): from a replay of 2026-12-01 to 12-15, against what was there
+const PATH_CHANGE = 15; // a path block's change of detail that counts (and over the block's own bar, as people's)
+const PATH_NOISY = 5; // ... but not when it counted this many times in the PATH_DAY before
+const PATH_DAY = 86400000; // ms
+const PATH_WIND = 20; // more blocks changed than this, over the whole zone: the wind, and the still is left out
+const PATH_WITHIN = 90000; // ms between stills of one passing
+const PATH_ALONG = 512; // px a passing's change must move, between the centres of its stills' change
 
 // ------------------------------------------------------------------------------------------ util
 
@@ -683,8 +710,12 @@ async function handle(job) {
 
 const peopleMask = { w: 0, h: 0, bits: null, zone: null };
 const ground = { w: 0, h: 0, blocks: [], grey: null, usual: null }; // the last good still (grey, half size), and each block's usual change
-const last = { people: null, animals: null }; // the last still with people in it, with animals
-const TAKEN_UP = [TOPIC, PEOPLE_TOPIC, ANIMALS_TOPIC].filter(Boolean); // retained: what was said last, to take up from
+const last = { people: null, animals: null, path: null }; // the last still with people in it, with animals, with movement on the path
+const TAKEN_UP = [TOPIC, PEOPLE_TOPIC, ANIMALS_TOPIC, PATH_TOPIC].filter(Boolean); // retained: what was said last, to take up from
+const pathMask = { w: 0, h: 0, bits: null, zone: null };
+const PATH_MASK = path.join(path.dirname(MASK), 'wide-mask-path.png');
+const pathSeen = new Map(); // a path block ("x,y") -> when it counted (ms), in the PATH_DAY before: so the noisy are known
+let passing = null; // the change on the path under way: {since, at (ms, its last), centres: [[x, y], ...], on}
 
 // the camera's mask for people, named as annkescan's: wide-mask-people[-and-<group>].png, else wide-mask.png
 function peopleMaskFile() {
@@ -725,8 +756,9 @@ function detailChange(grey, before, blocks, w) {
 
 // the people (and the animals, when they are looked for: groups) in a good still who were not there (or not just there) in
 // the last one: the blocks where more changed than is usual for them, most first, and the detector at full size around
-// those, PEOPLE_SEARCHES at most. of: for each group, {found, maybe, <group>: those found that moved, and no screen leaves out}
-async function lookForPeople(jpg, stamp, groups) {
+// those, PEOPLE_SEARCHES at most. of: for each group, {found, maybe, <group>: those found that moved, and no screen leaves out};
+// and with light (day or night: the path watched), of.path, alongPath's
+async function lookForPeople(jpg, stamp, groups, light) {
     const t0 = Date.now(),
         { w, h } = jpegSize(jpg);
     const frame = await run('ffmpeg', ['-v', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], jpg);
@@ -735,7 +767,8 @@ async function lookForPeople(jpg, stamp, groups) {
         const blocks = [];
         for (let y = 0; y + BLOCK <= h; y += BLOCK)
             for (let x = 0; x + BLOCK <= w; x += BLOCK) if (inZone([x, y, x + BLOCK, y + BLOCK / 2], w, h, peopleMask)) blocks.push([x, y]);
-        Object.assign(ground, { w, h, blocks, grey: null, usual: new Float32Array(blocks.length) });
+        const onPath = blocks.map(([x, y]) => !!pathMask.bits && inZone([x, y, x + BLOCK, y + BLOCK / 2], w, h, pathMask));
+        Object.assign(ground, { w, h, blocks, onPath, grey: null, usual: new Float32Array(blocks.length) });
     }
     const { blocks, usual, grey: before } = ground,
         grey = halfGrey(frame, w, h);
@@ -748,6 +781,7 @@ async function lookForPeople(jpg, stamp, groups) {
     p.own = Math.round(own * 10) / 10;
     p.changed = changed.length;
     p.still = changed.length ? 'searched' : 'same';
+    if (light) p.of.path = await alongPath(stamp, frame, w, h, change, above, changed.length, light);
     // a search around the block that changed most, then around the most of those not well inside one yet
     const tiles = [],
         inside = ([bx, by], [tx, ty]) =>
@@ -756,7 +790,7 @@ async function lookForPeople(jpg, stamp, groups) {
             bx + BLOCK <= (tx + SIZE < w ? tx + SIZE - PEOPLE_EDGE : w) &&
             by + BLOCK <= (ty + SIZE < h ? ty + SIZE - PEOPLE_EDGE : h);
     let left = changed.sort((a, b) => b[2] - a[2]);
-    while (left.length && tiles.length < PEOPLE_SEARCHES) {
+    while (groups.length && left.length && tiles.length < PEOPLE_SEARCHES) {
         const at = (v, len) => Math.min(Math.max(0, v + (BLOCK - SIZE) / 2), len - SIZE),
             tile = [at(left[0][0], w), at(left[0][1], h)];
         tiles.push(tile);
@@ -820,6 +854,104 @@ async function lookForPeople(jpg, stamp, groups) {
     return p;
 }
 
+// the change on the path in a still (light: day or night), from the blocks' change (and above: over their own bar), and
+// changed, how many changed over the whole zone; as a group's: {still: night|wind|changed|same, hits: [[x, y, change]] (all
+// of them, the noisy too: the log keeps them for a restart), found: [{class: movement, score, box, moved, share, blocks,
+// why?}] (the blocks not noisy, together where they touch; screened as any find), maybe, path: those that count, since: the
+// passing's first still}, and its picture
+async function alongPath(stamp, frame, w, h, change, above, changed, light) {
+    const none = { found: [], maybe: [], path: [] };
+    if (light !== 'day') return { still: 'night', ...none };
+    if (changed > PATH_WIND) return { still: 'wind', ...none };
+    const ms = stampDate(stamp).getTime(),
+        hits = [],
+        quiet = [];
+    ground.blocks.forEach(([x, y], i) => {
+        if (!ground.onPath[i] || above[i] <= 0 || change[i] < PATH_CHANGE) return;
+        const key = `${x},${y}`,
+            seen = (pathSeen.get(key) || []).filter((t) => t > ms - PATH_DAY),
+            c = Math.round(change[i] * 10) / 10;
+        hits.push([x, y, c]);
+        if (seen.length < PATH_NOISY) quiet.push([x, y, c]);
+        pathSeen.set(key, [...seen, ms]);
+    });
+    const o = { still: hits.length ? 'changed' : 'same', ...(hits.length ? { hits } : {}), ...none };
+    // the quiet blocks, in those that touch
+    const sets = [];
+    for (const b of quiet) {
+        const touching = sets.filter((t) => t.some((q) => Math.abs(q[0] - b[0]) <= BLOCK && Math.abs(q[1] - b[1]) <= BLOCK));
+        for (const t of touching) sets.splice(sets.indexOf(t), 1);
+        sets.push([b, ...touching.flat()]);
+    }
+    const counting = [];
+    for (const t of sets) {
+        const xs = t.map((b) => b[0]),
+            ys = t.map((b) => b[1]);
+        const one = {
+            class: 'movement',
+            score: Math.min(1, Math.round(Math.max(...t.map((b) => b[2]))) / 100),
+            box: [Math.min(...xs), Math.min(...ys), Math.max(...xs) + BLOCK, Math.max(...ys) + BLOCK],
+            moved: true,
+            share: 1,
+            blocks: t.length,
+        };
+        const s = screens.find(WIDE, 'path', one.box, `${stamp}-path`, one.score);
+        if (s) Object.assign(one, why(s));
+        else counting.push(...t);
+        o.found.push(one);
+    }
+    o.found.sort((a, b) => b.score - a.score);
+    if (!counting.length) return o;
+    // the passing: its centres (of the change, weighted), and whether it has moved far enough
+    const weight = counting.reduce((a, b) => a + b[2], 0),
+        centre = [0, 1].map((k) => counting.reduce((a, b) => a + (b[k] + BLOCK / 2) * b[2], 0) / weight);
+    if (!passing || ms - passing.at > PATH_WITHIN) passing = { since: stamp, at: ms, centres: [], on: false };
+    passing.at = ms;
+    passing.centres.push(centre);
+    passing.on ||= passing.centres.some((a) => passing.centres.some((b) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= PATH_ALONG));
+    o.since = passing.since;
+    if (passing.on) {
+        o.path = o.found.filter((f) => !f.why);
+        if (LOG) Object.assign(o, { image: await drawPeople(frame, w, h, o.path, SMALL_COLOURS.path), frame: [w, h] });
+    }
+    return o;
+}
+
+// the path's blocks that counted in the PATH_DAY before, from the log's end (r.path.hits), so a restart knows the noisy
+async function pathTakenUp(file) {
+    const from = Date.now() - PATH_DAY;
+    let stills = 0;
+    const fd = await fs.promises.open(file, 'r').catch(() => null);
+    if (!fd) return 0;
+    try {
+        let end = (await fd.stat()).size,
+            rest = '';
+        for (let done = false; end > 0 && !done; ) {
+            const start = Math.max(0, end - (1 << 20)),
+                buf = Buffer.alloc(end - start);
+            await fd.read(buf, 0, buf.length, start);
+            const lines = (buf.toString('utf8') + rest).split('\n');
+            rest = start > 0 ? lines.shift() : '';
+            for (const l of lines.reverse()) {
+                const stamp = /"stamp":"(\d{14})"/.exec(l)?.[1];
+                if (!stamp) continue;
+                const ms = stampDate(stamp).getTime();
+                if (ms < from) {
+                    done = true;
+                    break;
+                }
+                if (!l.includes('"hits":[[')) continue;
+                for (const [x, y] of JSON.parse(l).path?.hits || []) pathSeen.set(`${x},${y}`, [...(pathSeen.get(`${x},${y}`) || []), ms]);
+                stills++;
+            }
+            end = start;
+        }
+    } finally {
+        await fd.close();
+    }
+    return stills;
+}
+
 // the still as a JPEG: the whole of it, small, with the people (or animals) ringed; and below it, around the surest, full size
 async function drawPeople(frame, w, h, people, colour) {
     const CW = 960,
@@ -868,7 +1000,9 @@ function peopleResult(stamp, group, of) {
     const entry = ({ class: name, score, box, share }) => ({ group, class: name, score, box, share });
     return resultOf(
         stamp,
-        MODEL_NAME + (group === 'animals' && megadetector ? `, and ${path.basename(MEGADETECTOR, '.onnx')} (those it found are animal)` : ''),
+        group === 'path'
+            ? 'movement on the path (the change of detail, no model; its score: the most a block changed, of 100)'
+            : MODEL_NAME + (group === 'animals' && megadetector ? `, and ${path.basename(MEGADETECTOR, '.onnx')} (those it found are animal)` : ''),
         of.frame,
         of[group].map(entry),
         of.found
@@ -883,7 +1017,7 @@ const vehiclesResult = (stamp, { w, h }, { found, screened = [] }) => {
 
 // the screens, when they have changed, applied to what is already in <log>: those that what changed may change, or all of
 // them at the start. A picture is drawn again when what it shows has changed, from the archived still
-const RE_RESULT = /^(\d{14})(?:-(people|animals))?\.json$/;
+const RE_RESULT = /^(\d{14})(?:-(people|animals|path))?\.json$/;
 let screensApplied = null;
 async function rescreen() {
     const which = affected(screensApplied, screens.list),
@@ -934,18 +1068,20 @@ const screensChanged = () =>
         })
         .catch((e) => say(`screens: ${e.message}`)));
 
-// the people of a still already looked at for vehicles (r.people; and the animals, r.animals, in the same searches); what
-// goes wrong here is only said. What goes to each one's topic: {people: {time, still, people, score, boxes, last}, animals: ...}
+// the people of a still already looked at for vehicles (r.people; and the animals, r.animals, in the same searches; and the
+// path, r.path, from the same change); what goes wrong here is only said. What goes to each one's topic: {people: {time,
+// still, people, score, boxes, last}, animals: ..., path: {..., since}}
 const looking = (g) => LOOK.includes(g) && !!(detection.on(WIDE, g) ?? REPLAY); // in a replay, as --look says
 async function people(job, r) {
-    const groups = ['people', 'animals'].filter(looking);
-    if (!groups.length) {
+    const groups = ['people', 'animals'].filter(looking),
+        light = looking('path') ? (r.damage?.colour > 0 ? 'day' : 'night') : null; // the camera in colour, or under the IR
+    if (!groups.length && !light) {
         ground.grey = null; // nothing to compare the next with, once on again
         r.people = { still: 'off' };
     } else if (r.damaged) r.people = { still: 'damaged' };
     else
         try {
-            const { of, ...looked } = await lookForPeople(job.jpg, r.stamp, groups);
+            const { of, ...looked } = await lookForPeople(job.jpg, r.stamp, groups, light);
             for (const [group, o] of Object.entries(of)) {
                 const { image, frame, ...found } = o;
                 if (group === 'people') Object.assign(looked, found);
@@ -958,18 +1094,23 @@ async function people(job, r) {
             r.people = looked;
             if (looked.people?.length) last.people = r.stamp;
             if (r.animals?.animals.length) last.animals = r.stamp;
+            if (r.path?.path.length) last.path = r.stamp;
         } catch (e) {
             r.people = { still: 'failed', error: e.message };
         }
-    const told = (g, list) => ({
+    const told = (g, list, still) => ({
         time: r.stamp,
-        still: groups.includes(g) || ['damaged', 'failed'].includes(r.people.still) ? r.people.still : 'off',
+        still: ['damaged', 'failed'].includes(r.people.still) ? r.people.still : still || (groups.includes(g) ? r.people.still : 'off'),
         [g]: list?.length || 0,
         score: list?.[0]?.score || 0,
         boxes: list?.map((f) => f.box) || [],
         last: last[g],
     });
-    return { people: told('people', r.people.people), animals: told('animals', r.animals?.animals) };
+    return {
+        people: told('people', r.people.people),
+        animals: told('animals', r.animals?.animals),
+        path: { ...told('path', r.path?.path, light ? r.path?.still || r.people.still : 'off'), since: r.path?.path.length ? r.path.since : null },
+    };
 }
 
 // ------------------------------------------------------------------------------------------ out
@@ -1035,8 +1176,9 @@ function peopleLine(r) {
     const found = [
         p?.people?.length && `people: ${of(p.people, () => '')}`,
         r.animals?.animals.length && `animals: ${of(r.animals.animals, (f) => `${f.class} `)}`,
+        r.path?.path.length && `path: ${r.path.path.map((f) => `movement ${f.score.toFixed(2)} at ${f.box[0]},${f.box[1]} (${f.blocks} block${f.blocks === 1 ? '' : 's'})`).join(', ')}, since ${r.path.since}`,
         of(
-            [...(p?.found || []), ...(r.animals?.found || [])].filter((f) => f.why),
+            [...(p?.found || []), ...(r.animals?.found || []), ...(r.path?.found || [])].filter((f) => f.why),
             (f) => `${{ removed: 'removed', size: 'too big', area: 'not sure enough there' }[f.why] || 'screened'}: ${f.class} `
         ),
     ].filter(Boolean);
@@ -1048,7 +1190,7 @@ function peopleLine(r) {
 // a summary each hour (of the clock), and at the end
 const newStats = () => ({
     ...{ from: new Date(), stills: 0, damaged: 0, skipped: 0, errors: 0, done: 0, took: 0, max: 0, searched: 0, arrived: 0, left: 0 },
-    people: { searched: 0, searches: 0, found: 0, animals: 0, failed: 0, took: 0, max: 0, done: 0 },
+    people: { searched: 0, searches: 0, found: 0, animals: 0, path: 0, failed: 0, took: 0, max: 0, done: 0 },
 });
 let hour = newStats(),
     total = newStats();
@@ -1076,6 +1218,7 @@ function count(r) {
             s.people.searches += p.searches;
             s.people.found += p.people?.length > 0;
             s.people.animals += r.animals?.animals.length > 0;
+            s.people.path += r.path?.path.length > 0;
         }
     }
 }
@@ -1085,7 +1228,7 @@ function summary(s, what) {
         `-- ${what}: ${s.stills} stills (${s.damaged} damaged, ${s.skipped} skipped, ${s.errors} failed), ${s.searched} searched${each}; ` +
         `${s.arrived} arrived, ${s.left} left; ${state.present ? `present since ${state.since}` : 'none present'}` +
         (s.people.done || s.people.failed
-            ? `; people in ${s.people.found}${LOOK.includes('animals') ? `, animals in ${s.people.animals}` : ''} (${s.people.searched} searched, ${s.people.searches} searches, ${s.people.failed} failed; ` +
+            ? `; people in ${s.people.found}${LOOK.includes('animals') ? `, animals in ${s.people.animals}` : ''}${LOOK.includes('path') ? `, movement on the path in ${s.people.path}` : ''} (${s.people.searched} searched, ${s.people.searches} searches, ${s.people.failed} failed; ` +
               `${secs(s.people.took / Math.max(1, s.people.done))} each, most ${secs(s.people.max)})`
             : '')
     );
@@ -1113,7 +1256,10 @@ function hourly() {
 // It holds from the next still, and for the clips recorded from then on (see detection.js), and over a restart.
 const detection = new Detection({
     file: CONTROL_TOPIC ? CONTROL_STATE : '',
-    cameras: { ...clipCameras(cfg), [WIDE]: { people: PEOPLE_TOPIC ? true : null, animals: ANIMALS_TOPIC ? true : null, vehicles: true } },
+    cameras: {
+        ...clipCameras(cfg),
+        [WIDE]: { people: PEOPLE_TOPIC ? true : null, animals: ANIMALS_TOPIC ? true : null, vehicles: true, path: PATH_TOPIC ? true : null },
+    },
     log: say,
 });
 const detectionNow = () => ({ detection: detection.each((c, g) => detection.on(c, g)), since: detection.each((c, g) => detection.since(c, g)) });
@@ -1181,6 +1327,7 @@ function controlRefresh() {
     session = await ort.InferenceSession.create(path.join(MODELS, MODEL_FILE), { intraOpNumThreads: THREADS, interOpNumThreads: 1, logSeverityLevel: 3 });
     if (MEGADETECTOR) megadetector = await ort.InferenceSession.create(MEGADETECTOR, { intraOpNumThreads: THREADS, interOpNumThreads: 1, logSeverityLevel: 3 });
     if (PEOPLE_TOPIC) await loadMask(peopleMaskFile(), peopleMask);
+    if (PEOPLE_TOPIC && LOOK.includes('path')) await loadMask(PATH_MASK, pathMask);
     if (LOG) fs.mkdirSync(LOG, { recursive: true });
     const log = LOG ? fs.createWriteStream(path.join(LOG, REPLAY ? 'replay.jsonl' : 'realtime.jsonl'), { flags: 'a' }) : null;
     const g = geometry(w, h),
@@ -1198,6 +1345,14 @@ function controlRefresh() {
         say(
             `annkescan-realtime: people -> ${PEOPLE_TOPIC}${ANIMALS_TOPIC ? `, animals -> ${ANIMALS_TOPIC}` : LOOK.includes('animals') ? ', animals' : ''}${MEGADETECTOR ? ` (and ${path.basename(MEGADETECTOR, '.onnx')})` : ''}; zone ${path.basename(peopleMaskFile())}, threshold ${PEOPLE_THRESHOLD}, ${PEOPLE_SEARCHES} searches at most, where something changed`
         );
+    if (PEOPLE_TOPIC && LOOK.includes('path')) {
+        const taken = !REPLAY && LOG ? await pathTakenUp(path.join(LOG, 'realtime.jsonl')) : 0;
+        say(
+            `annkescan-realtime: movement on the path${PATH_TOPIC ? ` -> ${PATH_TOPIC}` : ''}; zone ${path.basename(PATH_MASK)}, in daylight: change ${PATH_CHANGE} or more ` +
+                `(not where it was ${PATH_NOISY} times in ${PATH_DAY / 3600000} h; nor with more than ${PATH_WIND} blocks changed), moving ${PATH_ALONG} px within ` +
+                `${PATH_WITHIN / 1000} s; ${taken} stills with change on it taken up from the log`
+        );
+    }
     if (ANIMALS_LARGEST < Infinity || ANIMALS_AREAS.length)
         say(
             `annkescan-realtime: animals left out ${[
@@ -1303,6 +1458,7 @@ function controlRefresh() {
                 const told = await people(job, r);
                 client.publish(PEOPLE_TOPIC, JSON.stringify(told.people), { retain: true, qos: 0 });
                 if (ANIMALS_TOPIC) client.publish(ANIMALS_TOPIC, JSON.stringify(told.animals), { retain: true, qos: 0 });
+                if (PATH_TOPIC) client.publish(PATH_TOPIC, JSON.stringify(told.path), { retain: true, qos: 0 });
             }
         }
         hourly();
@@ -1340,10 +1496,10 @@ function controlRefresh() {
             } catch {
                 /* not ours */
             }
-        } else if (topic === PEOPLE_TOPIC || topic === ANIMALS_TOPIC) {
+        } else if (topic === PEOPLE_TOPIC || topic === ANIMALS_TOPIC || topic === PATH_TOPIC) {
             if (started) return;
             try {
-                last[topic === PEOPLE_TOPIC ? 'people' : 'animals'] = JSON.parse(payload.toString()).last || null;
+                last[topic === PEOPLE_TOPIC ? 'people' : topic === ANIMALS_TOPIC ? 'animals' : 'path'] = JSON.parse(payload.toString()).last || null;
             } catch {
                 /* not ours */
             }

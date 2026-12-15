@@ -1,4 +1,4 @@
-// detection -- what is looked for at each camera (people, animals, vehicles), switched while running: shared by
+// detection -- what is looked for at each camera (people, animals, vehicles; and wide's path), switched while running: shared by
 // annkescan-realtime, which takes the requests and writes it, and annkescan, which reads it.
 //
 // Each cell, a camera and a group, is on or off; or null, not looked for there at all, and not to be switched on:
@@ -10,7 +10,7 @@
 'use strict';
 const fs = require('fs');
 
-const GROUPS = ['people', 'animals', 'vehicles'];
+const GROUPS = ['people', 'animals', 'vehicles', 'path']; // path: wide's alone (annkescan-realtime), movement on the path
 const KEPT = 400 * 86400; // seconds a change is kept (the last of each cell always is)
 
 const now = () => Math.floor(Date.now() / 1000);

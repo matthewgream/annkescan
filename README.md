@@ -45,11 +45,12 @@ wait between looks for clips ends at that time, so there is one last look first.
 done then, it goes when they are. What it has so far is kept in `/var/lib/annkescan/report.json`, so a
 restart in the day loses nothing. With `report-at` empty, it goes each time the clips are done.
 
-With `realtime-log` set, it has wide's too, since the last report: the stills with people, and with animals, that count
-(after the screens and rules), and the vehicles that arrived (from `realtime.jsonl`), each with their times (local), as
-`"wide": {"people": 4, "animals": 4, "arrivals": 0, "times": {"people": "12:24-14:11", "animals": "14:11-14:16"}}` and a
-line of the summary, `wide: people in 4 stills, 12:24-14:11; animals in 4, 14:11-14:16`; and `people_or_animals` counts
-them. A day with no clips but something at wide still has a report.
+With `realtime-log` set, it has wide's too, since the last report: the stills with people, with animals, and with
+[movement on the path](#movement-on-the-path), that count (after the screens and rules), and the vehicles that arrived
+(from `realtime.jsonl`), each with their times (local), as
+`"wide": {"people": 4, "animals": 4, "path": 0, "arrivals": 0, "times": {"people": "12:24-14:11", "animals": "14:11-14:16"}}`
+and a line of the summary, `wide: people in 4 stills, 12:24-14:11; animals in 4, 14:11-14:16`; and `people_or_animals`
+counts them (the path's too: people, mostly). A day with no clips but something at wide still has a report.
 
 ```json
 {"day": "20261030", "from": "20261029042337", "to": "20261030041512",
@@ -130,15 +131,15 @@ cameras.
 
 ```json
 {"ts": 1797079995, "reason": "request",
- "detection": {"front": {"people": false, "animals": true, "vehicles": null},
+ "detection": {"front": {"people": false, "animals": true, "vehicles": null, "path": null},
                "side": {"people": true, "animals": true, "vehicles": true},
-               "wide": {"people": true, "animals": null, "vehicles": true}},
+               "wide": {"people": true, "animals": null, "vehicles": true, "path": true}},
  "since": {"front": {"people": 1797079995, "animals": null, "vehicles": null}, ...}}
 ```
 
 `true` is looked for, `false` not, and `null` never is, there, and can't be switched on: what `camera-<name>` leaves
-out, such as front's vehicles, and at wide, people without `realtime-people-topic` and animals without
-`realtime-animals-topic`. `since` is when it was last switched; `null`, never, so it is on.
+out, such as front's vehicles, and at wide, people without `realtime-people-topic`, animals without
+`realtime-animals-topic` and the path without `realtime-path-topic`. `since` is when it was last switched; `null`, never, so it is on.
 
 - **Clips go by when they were recorded**, not when they are looked at, which is up to some hours later: the
   switches are kept with their times (`control-state`). Switch people off as you come and on as you leave, and the
@@ -303,8 +304,9 @@ falling in the IR at night, as big as a search (640), and trunks and a flower be
 up to 0.77; 0.9 there). Both are kept as the screens' are (`"why": "size"`, `"area"`), and what was found before goes
 through them again at each start.
 
-`--look vehicles,people,animals` says which to look for in a replay (as live: vehicles and people, and animals with
-`realtime-animals-topic`); `--megadetector <file.onnx>` in place of `realtime-megadetector`.
+`--look vehicles,people,animals,path` says which to look for in a replay (as live: vehicles and people, animals with
+`realtime-animals-topic`, the path with `realtime-path-topic`); `--megadetector <file.onnx>` in place of
+`realtime-megadetector`.
 
 ### Animals
 
@@ -320,6 +322,34 @@ switched off and on at wide as people can (`huustool camera detect wide animals 
 |---|---|
 | `camera/wide/animals` | retained, each still, as the people's: `{"time", "still", "animals": 1, "score": 0.91, "boxes": [...], "last"}` |
 | `<YYYYMMDD>/<time>-animals.jpg`, `.json` | in `realtime-log`, as the people's, in yellow |
+
+### Movement on the path
+
+People on the far path, by the fence at the back of wide's view, are too far off for the models: on 2026-12-15 two
+people and a dog walked its length, about 23 px tall and behind posts and birches, and YOLO26s gave them under 0.12
+where they were searched (MegaDetector nothing, even zoomed 2x). But the people's change blocks had them in every still,
+changed 15 to 44 where 10 counts. So with `realtime-path-topic` set (and `realtime-people-topic`: it is their change
+blocks), where `<masks>/wide-mask-path.png` is white, the change itself counts:
+
+- in daylight only: the camera in colour (under the IR it is grey, colour 0). It switches twice a day, by the light, so
+  it follows the year; under the IR the far path is noise in every still.
+- a path block that changed (over its own bar, as for people) by 15 or more; not one that did 5 times or more in the day
+  before (branches over the path, in the wind: the oak's, 50 times a day), and not in a still where more than 20 blocks
+  changed over the whole zone (the wind in all the trees).
+- a passing: such stills less than 90 s apart; it counts once its change has moved 512 px or more (the centres of its
+  stills' change), so a branch tip flickering in one place does not. From then on each still of it with change is told,
+  and kept.
+
+A replay of 2026-12-01 to 12-15 by daylight gave 18 passings: 13 of them people walking (5 that the models had missed,
+today's among them), 1 a vehicle maybe, 3 false (wind in the birches and the oak), and 1 on damaged stills, which are not
+searched live. Its blocks' counts of the day before are taken up from `realtime.jsonl` at a start (each still's
+`path.hits`). It finds what moves, not what it is: a deer or a car on the path counts too. Switched as the others
+(`huustool camera detect wide path off`). Its score is not a model's: the most a block changed, of 100.
+
+| | |
+|---|---|
+| `camera/wide/path` | retained, each still: `{"time", "still", "path": 1, "score": 0.44, "boxes": [...], "since": "<the passing's first still>", "last"}`, still as the people's, or `night`, or `wind` |
+| `<YYYYMMDD>/<time>-path.jpg`, `.json` | in `realtime-log`, as the people's, in cyan |
 
 ## False positives
 

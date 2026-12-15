@@ -37,6 +37,27 @@ the end of its admin's help page.
   animals need more. So the far path is beyond what the models see: a lower people score there would not have caught
   them. To look into: the movement itself on that path (a zone drawn for it), as people walking it changed it strongly
   in three stills running.
+- **Movement on the path** (`realtime-path-topic=camera/wide/path`, the zone `wide-mask-path.png` drawn by hand along
+  the far path), as its own kind (👣), switchable as the others. In the walk above, the path's blocks changed in 11
+  stills from 09:08:30 to 09:15:30, from the right end of the path to the left: the whole walk, which nothing had told.
+  - **Daylight only**: the camera in colour. Under the IR the far path is noise: about 30 of its blocks each changed by
+    about 20 in one still in eight, all night. The camera switched exactly twice a day on each of the 15 days (about
+    07:00 and 15:00 UTC in December), so no clock or sun tables: it follows the year.
+  - Replayed over 2026-12-01 to 12-15 (34,542 stills), each rule against what was there, by eye:
+    - change in two stills under 90 s apart: 260 passings by day. Most were two fixed spots taking turns (the oak's
+      branch tip where it crosses the path, birches right of the house).
+    - **the change must move 512 px** in a passing: 100. A branch tip flickers in one place; walkers crossed 2,700 px.
+    - **a block that changed 5 times or more in the day before is left out**: 42. The oak's branches over the path
+      changed up to 50 times a day; the blocks the walkers crossed, 2 to 12 times in the 15 days.
+    - **a still with more than 20 blocks changed over the whole zone is left out** (the wind; walkers changed 1 to 8):
+      18. Of them: **13 people** walking the path or the road, **5 of them missed by the models** (two on 12-01 at
+      12:04, and the walk above among them); 1 a vehicle maybe; **3 false** (wind in the birches and the oak, on the
+      windy 12-01 and the busy 12-11); 1 on damaged stills, which are not searched live. So about one false in five
+      days for one real catch more in three.
+  - Settings, at the top of annkescan-realtime: `PATH_CHANGE` 15, `PATH_NOISY` 5 a day, `PATH_WIND` 20,
+    `PATH_WITHIN` 90 s, `PATH_ALONG` 512 px. Its score is the most a block changed, of 100, not a model's.
+  - It finds what moves, not what: a deer or a car on the path counts too. The 09:05:30 false people in the crown: not
+    changed (a crown rule for people too, if it happens again).
 
 Ideas not taken up yet: a second-still check for weak animal finds (a real one is usually in two stills running;
 a leaf or a snowflake not), for animals only; alerts on people at wide (too noisy for now); a monthly look at the

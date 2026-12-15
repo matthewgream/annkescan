@@ -40,7 +40,8 @@
 // Once a day (report-at, by when the morning's pull is done), a report of the clips done since the last one goes
 // to MQTT (mqtt-server, <mqtt-topic>/<YYYYMMDD>): per camera and in all, the clips, their length, and how many had
 // each group seen, with people_or_animals for mqtt-watchdog to notify on; and wide's, from annkescan-realtime's log
-// (realtime-log): the stills with people, with animals (those that count), and the vehicles that arrived. And each time the clips that came are done
+// (realtime-log): the stills with people, with animals (those that count), with movement on the path, and the vehicles
+// that arrived. And each time the clips that came are done
 // (after every pull: every 2 hours by day, 4 by night), a scan's report, retained, to <scan-topic> (camera/scan): per
 // camera the same counts, and each clip -- its start (UTC), length, and what was seen -- for the house console.
 //
@@ -109,8 +110,8 @@ const REPORT_STATE = process.env.STATE_DIRECTORY ? path.join(process.env.STATE_D
 
 for (const cam of CAMERAS)
     for (const g of cam.groups)
-        if (!GROUPS.includes(g)) {
-            console.error(`annkescan: ${CFG_FILE}: camera-${cam.name}: unknown group "${g}" (${GROUPS.join(', ')})`);
+        if (!GROUPS.includes(g) || g === 'path') {
+            console.error(`annkescan: ${CFG_FILE}: camera-${cam.name}: unknown group "${g}" (${GROUPS.filter((x) => x !== 'path').join(', ')}; path is wide's, live)`);
             process.exit(1);
         }
 if (REPORT_AT && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(REPORT_AT)) {
@@ -660,10 +661,11 @@ async function sendReport() {
     reportedAt = new Date(now).toISOString();
     saveReport();
     const wide = await wideSince(since, now).catch((e) => (log(`report: wide: ${e.message}`), null));
-    if (r || wide?.people || wide?.animals || wide?.arrivals) await publishReport(r || { from: null, to: null, total: newCount(), cameras: {} }, wide);
+    if (r || wide?.people || wide?.animals || wide?.path || wide?.arrivals) await publishReport(r || { from: null, to: null, total: newCount(), cameras: {} }, wide);
 }
 
-// wide's since <from> to <to> (ms), from annkescan-realtime's log: the stills with people, and with animals, that count
+// wide's since <from> to <to> (ms), from annkescan-realtime's log: the stills with people, with animals, and with movement
+// on the path, that count
 // (after its screens and rules: their .json's detections), and the vehicles that arrived (realtime.jsonl's events, read
 // from its end), each with their times (local HH:MM); null without the log
 const WIDE_LOG = cfg['realtime-log'] || '';
@@ -674,12 +676,12 @@ const hhmm = (ms) => {
 };
 async function wideSince(from, to) {
     if (!WIDE_LOG) return null;
-    const times = { people: [], animals: [], arrivals: [] },
+    const times = { people: [], animals: [], path: [], arrivals: [] },
         within = (ms) => ms >= from && ms < to;
     for (let day = from - (from % 86400000); day < to; day += 86400000) {
         const dir = path.join(WIDE_LOG, new Date(day).toISOString().slice(0, 10).replace(/-/g, ''));
         for (const n of await fs.promises.readdir(dir).catch(() => [])) {
-            const m = /^(\d{14})-(people|animals)\.json$/.exec(n);
+            const m = /^(\d{14})-(people|animals|path)\.json$/.exec(n);
             if (!m || !within(utcStamp(m[1]))) continue;
             const r = JSON.parse(await fs.promises.readFile(path.join(dir, n), 'utf8').catch(() => '{}'));
             if (r.detections?.length) times[m[2]].push(utcStamp(m[1]));
@@ -719,16 +721,18 @@ async function wideSince(from, to) {
     return {
         people: times.people.length,
         animals: times.animals.length,
+        path: times.path.length,
         arrivals: times.arrivals.length,
         times: Object.fromEntries(Object.entries(times).filter(([, t]) => t.length).map(([g, t]) => [g, span(t)])),
     };
 }
-// "wide: people in 3 stills, 12:24-14:11; animals in 4, 14:11-14:16; 1 vehicle arrived, 07:12"
+// "wide: people in 3 stills, 12:24-14:11; animals in 4, 14:11-14:16; movement on the path in 5, 09:11-09:15; 1 vehicle arrived, 07:12"
 const wideLine = (w) =>
     `wide: ${
         [
             w.people && `people in ${w.people} still${w.people === 1 ? '' : 's'}, ${w.times.people}`,
             w.animals && `animals in ${w.animals}${w.people ? '' : ` still${w.animals === 1 ? '' : 's'}`}, ${w.times.animals}`,
+            w.path && `movement on the path in ${w.path}${w.people || w.animals ? '' : ` still${w.path === 1 ? '' : 's'}`}, ${w.times.path}`,
             w.arrivals && `${w.arrivals} vehicle${w.arrivals === 1 ? '' : 's'} arrived, ${w.times.arrivals}`,
         ]
             .filter(Boolean)
@@ -804,7 +808,7 @@ async function publishReport(r, wide) {
             ...(r.total.clips || r.total.failed ? [`all ${counted(r.total, GROUPS)}`, ...cams.map((c) => `${c.name} ${counted(r.cameras[c.name], GROUPS)}`)] : []),
             ...(wide ? [wideLine(wide)] : []),
         ].join('\n'),
-        people_or_animals: r.total.people + r.total.animals + (wide?.people || 0) + (wide?.animals || 0) > 0,
+        people_or_animals: r.total.people + r.total.animals + (wide?.people || 0) + (wide?.animals || 0) + (wide?.path || 0) > 0, // the path's: people, mostly
     };
     const topic = `${MQTT_TOPIC}/${message.day}`;
     const lines = [JSON.stringify(message)].concat(message.people_or_animals ? [JSON.stringify({ ...message, people_or_animals: false })] : []);

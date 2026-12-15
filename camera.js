@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // -----------------------------------------------------------------------------------------------------------------------------------------
-// camera: what annkescan looks for at each camera (people, animals, vehicles) - a huustool tool, and on its own: ./camera.js <command>.
+// camera: what annkescan looks for at each camera (people, animals, vehicles; and wide's path) - a huustool tool, and on its own: ./camera.js <command>.
 //
 //   camera [status]                   the bridge (annkescan-realtime), and each camera: what is on and off
 //   camera state                      the same, a row each, and since when
@@ -78,7 +78,7 @@ module.exports = {
     commands: {
         state: { help: 'what is looked for at each camera, and since when (if it was ever switched)', run: settings, show: table },
         detect: {
-            help: 'look for people, animals or vehicles at a camera, or not, from now on (a camera, a type, or both; all: everything)',
+            help: 'look for people, animals, vehicles (or movement on wide\'s path) at a camera, or not, from now on (a camera, a type, or both; all: everything)',
             usage: '<camera|type|all ...> on|off',
             write: true,
             run: async (ctx, words) => ctx.request(PREFIX, 'detect', detectArgs(words, await settings(ctx)), { timeout: 20000 }),
