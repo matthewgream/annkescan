@@ -45,6 +45,12 @@ wait between looks for clips ends at that time, so there is one last look first.
 done then, it goes when they are. What it has so far is kept in `/var/lib/annkescan/report.json`, so a
 restart in the day loses nothing. With `report-at` empty, it goes each time the clips are done.
 
+With `realtime-log` set, it has wide's too, since the last report: the stills with people, and with animals, that count
+(after the screens and rules), and the vehicles that arrived (from `realtime.jsonl`), each with their times (local), as
+`"wide": {"people": 4, "animals": 4, "arrivals": 0, "times": {"people": "12:24-14:11", "animals": "14:11-14:16"}}` and a
+line of the summary, `wide: people in 4 stills, 12:24-14:11; animals in 4, 14:11-14:16`; and `people_or_animals` counts
+them. A day with no clips but something at wide still has a report.
+
 ```json
 {"day": "20261030", "from": "20261029042337", "to": "20261030041512",
  "clips": 92, "seconds": 11523, "failed": 0, "people": 3, "animals": 1, "vehicles": 0,
@@ -351,6 +357,11 @@ the archive was last checked against is kept in `/var/lib/annkescan`: only what 
 (a camera's results, or the one result), and a restart does not check it all again. For wide's stills, annkescan-realtime
 does the same, and draws a picture again, from the archived still, when only some of its boxes are left out.
 
+## Tuning
+
+[TUNING.md](TUNING.md) is the log of what was tuned, when, and why (thresholds, rules, screens, models), each with
+what it rested on; annkeserv shows it at the end of its admin's help page (`tuning=`).
+
 ## Prune
 
 `annkeprune`, daily (its timer, around 13:00, between annkepull's pulls), removes a camera's clips older than
@@ -359,6 +370,9 @@ does the same, and draws a picture again, from the archived still, when only som
 checked for; clips not checked yet, or with anything seen, are kept whatever their age. Only the cameras
 annkescan checks (`camera-<name>`) with a `prune-<name>` are pruned; others, and top-level files such as the
 wide camera's timelapses, are never touched.
+
+A clip annkeserv's admin marked to keep (the star by it: a file `<camera>-<clip>.json` in `kept=<dir>`) is never removed,
+whatever was or wasn't seen in it.
 
 annkepull fetches every clip on a card that the archive has no `.mp4` for, so a removed clip must be one the
 card has already overwritten (side's and front's reach back four to five months): `prune-<camera>` is at least

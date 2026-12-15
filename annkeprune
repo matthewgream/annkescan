@@ -4,7 +4,8 @@
 // its camera's prune-<camera> months, that annkescan has checked and found nothing in (its result has no detections:
 // none at all, or only ones left out as zone, static or screen), has its .mp4 removed. Its result (.json) stays: the
 // record that the clip was there, how long it was, and what it was checked for. Clips not checked yet, or with anything
-// seen, are kept, whatever their age.
+// seen, are kept, whatever their age, and so are those annkeserv's admin marked to keep (a file in kept=<dir>:
+// <camera>-<clip without .mp4>.json).
 //
 // annkepull fetches every clip on a camera's card that the archive doesn't have, by its .mp4. By the time a clip is a
 // year old the card has long overwritten it (side's reaches back about five months), so a removed one is not fetched
@@ -50,6 +51,7 @@ try {
 }
 
 const ARCHIVE = cfg['archive'] || '/opt/storage/camera';
+const KEPT = cfg['kept'] || ''; // marked to keep: <camera>-<clip>.json, by annkeserv's admin
 const CAMERAS = Object.entries(cfg)
     .filter(([k, v]) => k.startsWith('camera-') && v)
     .map(([k]) => k.slice('camera-'.length))
@@ -88,7 +90,8 @@ function pruneCamera(cam) {
     before.setMonth(before.getMonth() - cam.months);
     const cutoff = stampOf(before),
         root = path.join(ARCHIVE, cam.name);
-    const tally = { pruned: 0, bytes: 0, seen: 0, unchecked: 0, days: 0 };
+    const tally = { pruned: 0, bytes: 0, seen: 0, unchecked: 0, kept: 0, days: 0 };
+    const kept = new Set(KEPT ? (fs.existsSync(KEPT) ? fs.readdirSync(KEPT) : []) : []);
     const days = fs
         .readdirSync(root)
         .filter((d) => RE_DAY.test(d) && d <= cutoff.slice(0, 8))
@@ -104,6 +107,10 @@ function pruneCamera(cam) {
             const json = name.replace(/\.mp4$/, '.json');
             if (!names.has(json)) {
                 tally.unchecked++;
+                continue;
+            }
+            if (kept.has(`${cam.name}-${name.replace(/\.mp4$/, '')}.json`)) {
+                tally.kept++;
                 continue;
             }
             // a thumbnail is only made when something was seen
@@ -126,7 +133,7 @@ function pruneCamera(cam) {
     }
     log(
         `${cam.name}: before ${cutoff.slice(0, 8)} (${cam.months} months): ${DRY_RUN ? 'would remove' : 'removed'} ${tally.pruned} clips with nothing seen, ` +
-            `${gb(tally.bytes)}, from ${tally.days} days; kept ${tally.seen} with something seen, ${tally.unchecked} not checked yet`
+            `${gb(tally.bytes)}, from ${tally.days} days; kept ${tally.seen} with something seen, ${tally.kept} marked to keep, ${tally.unchecked} not checked yet`
     );
 }
 

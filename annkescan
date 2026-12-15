@@ -39,7 +39,8 @@
 //
 // Once a day (report-at, by when the morning's pull is done), a report of the clips done since the last one goes
 // to MQTT (mqtt-server, <mqtt-topic>/<YYYYMMDD>): per camera and in all, the clips, their length, and how many had
-// each group seen, with people_or_animals for mqtt-watchdog to notify on. And each time the clips that came are done
+// each group seen, with people_or_animals for mqtt-watchdog to notify on; and wide's, from annkescan-realtime's log
+// (realtime-log): the stills with people, with animals (those that count), and the vehicles that arrived. And each time the clips that came are done
 // (after every pull: every 2 hours by day, 4 by night), a scan's report, retained, to <scan-topic> (camera/scan): per
 // camera the same counts, and each clip -- its start (UTC), length, and what was seen -- for the house console.
 //
@@ -575,6 +576,7 @@ async function doClip({ cam, clip, stamp }) {
 // notification each time, and nothing left held.
 let report = null, // since the last one
     reported = '', // the day the last one went (YYYYMMDD)
+    reportedAt = null, // when it went (ISO): wide's are counted from then
     scanned = null; // the clips done since the last scan's report: { <camera>: { clips, ..., list: [{ start, seconds, seen }] } }
 const newCount = () => ({ clips: 0, seconds: 0, failed: 0, ...Object.fromEntries(GROUPS.map((g) => [g, 0])) });
 
@@ -593,14 +595,14 @@ function untilReport(now = new Date()) {
 
 function loadReport() {
     try {
-        ({ reported, report, scanned = null } = JSON.parse(fs.readFileSync(REPORT_STATE, 'utf8')));
+        ({ reported, report, scanned = null, reportedAt = null } = JSON.parse(fs.readFileSync(REPORT_STATE, 'utf8')));
     } catch {
         // none kept: the first report goes at the next report time, not at once
         if (REPORT_AT && new Date() >= reportTime(new Date())) reported = dayOf(new Date());
     }
 }
 function saveReport() {
-    if (REPORT_STATE) writeAtomic(REPORT_STATE, JSON.stringify({ reported, report, scanned }) + '\n');
+    if (REPORT_STATE) writeAtomic(REPORT_STATE, JSON.stringify({ reported, reportedAt, report, scanned }) + '\n');
 }
 
 // a clip's stamp (its local start, YYYYMMDDHHMMSS: annkepull's names) in UTC, ISO: "2026-12-11T07:38:18Z"
@@ -648,14 +650,90 @@ const counted = (c, groups) =>
             .join(', ') || 'nothing seen'
     }${c.failed ? ` (${c.failed} failed)` : ''}`;
 
-// what was done since the last report, if anything; either way the day's is done
+// what was done since the last report, if anything (clips, or wide's); either way the day's is done
 async function sendReport() {
-    const r = report;
+    const r = report,
+        since = reportedAt ? Date.parse(reportedAt) : Date.now() - 86400000,
+        now = Date.now();
     report = null;
-    reported = dayOf(new Date());
+    reported = dayOf(new Date(now));
+    reportedAt = new Date(now).toISOString();
     saveReport();
-    if (r) await publishReport(r);
+    const wide = await wideSince(since, now).catch((e) => (log(`report: wide: ${e.message}`), null));
+    if (r || wide?.people || wide?.animals || wide?.arrivals) await publishReport(r || { from: null, to: null, total: newCount(), cameras: {} }, wide);
 }
+
+// wide's since <from> to <to> (ms), from annkescan-realtime's log: the stills with people, and with animals, that count
+// (after its screens and rules: their .json's detections), and the vehicles that arrived (realtime.jsonl's events, read
+// from its end), each with their times (local HH:MM); null without the log
+const WIDE_LOG = cfg['realtime-log'] || '';
+const utcStamp = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14));
+const hhmm = (ms) => {
+    const d = new Date(ms);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+async function wideSince(from, to) {
+    if (!WIDE_LOG) return null;
+    const times = { people: [], animals: [], arrivals: [] },
+        within = (ms) => ms >= from && ms < to;
+    for (let day = from - (from % 86400000); day < to; day += 86400000) {
+        const dir = path.join(WIDE_LOG, new Date(day).toISOString().slice(0, 10).replace(/-/g, ''));
+        for (const n of await fs.promises.readdir(dir).catch(() => [])) {
+            const m = /^(\d{14})-(people|animals)\.json$/.exec(n);
+            if (!m || !within(utcStamp(m[1]))) continue;
+            const r = JSON.parse(await fs.promises.readFile(path.join(dir, n), 'utf8').catch(() => '{}'));
+            if (r.detections?.length) times[m[2]].push(utcStamp(m[1]));
+        }
+    }
+    // the arrivals: realtime.jsonl from its end, back to <from> (about 1 MB a day)
+    const fd = await fs.promises.open(path.join(WIDE_LOG, 'realtime.jsonl'), 'r').catch(() => null);
+    if (fd)
+        try {
+            const size = (await fd.stat()).size,
+                CHUNK = 1 << 20;
+            let end = size,
+                rest = '',
+                done = false;
+            while (end > 0 && !done) {
+                const start = Math.max(0, end - CHUNK),
+                    buf = Buffer.alloc(end - start);
+                await fd.read(buf, 0, buf.length, start);
+                const lines = (buf.toString('utf8') + rest).split('\n');
+                rest = start > 0 ? lines.shift() : '';
+                for (const l of lines.reverse()) {
+                    const stamp = /"stamp":"(\d{14})"/.exec(l)?.[1];
+                    if (!stamp) continue;
+                    const ms = utcStamp(stamp);
+                    if (ms < from) {
+                        done = true;
+                        break;
+                    }
+                    if (ms < to && l.includes('"event":"arrived"')) times.arrivals.push(ms);
+                }
+                end = start;
+            }
+        } finally {
+            await fd.close();
+        }
+    const span = (t) => (t.length ? `${hhmm(Math.min(...t))}${t.length > 1 ? `-${hhmm(Math.max(...t))}` : ''}` : undefined);
+    return {
+        people: times.people.length,
+        animals: times.animals.length,
+        arrivals: times.arrivals.length,
+        times: Object.fromEntries(Object.entries(times).filter(([, t]) => t.length).map(([g, t]) => [g, span(t)])),
+    };
+}
+// "wide: people in 3 stills, 12:24-14:11; animals in 4, 14:11-14:16; 1 vehicle arrived, 07:12"
+const wideLine = (w) =>
+    `wide: ${
+        [
+            w.people && `people in ${w.people} still${w.people === 1 ? '' : 's'}, ${w.times.people}`,
+            w.animals && `animals in ${w.animals}${w.people ? '' : ` still${w.animals === 1 ? '' : 's'}`}, ${w.times.animals}`,
+            w.arrivals && `${w.arrivals} vehicle${w.arrivals === 1 ? '' : 's'} arrived, ${w.times.arrivals}`,
+        ]
+            .filter(Boolean)
+            .join('; ') || 'nothing seen'
+    }`;
 
 // lines (a message each) to topic on MQTT_SERVER, through mosquitto_pub; retained or not
 async function publish(topic, lines, retain) {
@@ -712,7 +790,7 @@ async function sendScan() {
     }
 }
 
-async function publishReport(r) {
+async function publishReport(r, wide) {
     const cams = CAMERAS.filter((c) => r.cameras[c.name]);
     for (const c of [r.total, ...Object.values(r.cameras)]) c.seconds = Math.round(c.seconds);
     const message = {
@@ -721,8 +799,12 @@ async function publishReport(r) {
         to: r.to,
         ...r.total,
         cameras: r.cameras,
-        summary: [`all ${counted(r.total, GROUPS)}`, ...cams.map((c) => `${c.name} ${counted(r.cameras[c.name], GROUPS)}`)].join('\n'),
-        people_or_animals: r.total.people + r.total.animals > 0,
+        ...(wide ? { wide } : {}),
+        summary: [
+            ...(r.total.clips || r.total.failed ? [`all ${counted(r.total, GROUPS)}`, ...cams.map((c) => `${c.name} ${counted(r.cameras[c.name], GROUPS)}`)] : []),
+            ...(wide ? [wideLine(wide)] : []),
+        ].join('\n'),
+        people_or_animals: r.total.people + r.total.animals + (wide?.people || 0) + (wide?.animals || 0) > 0,
     };
     const topic = `${MQTT_TOPIC}/${message.day}`;
     const lines = [JSON.stringify(message)].concat(message.people_or_animals ? [JSON.stringify({ ...message, people_or_animals: false })] : []);
