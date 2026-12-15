@@ -29,6 +29,13 @@ the end of its admin's help page.
 - **A remove or screen near people**: one screen on a flower pot (people, 12-11) also hid a person bending over it on
   12-08 (0.67). Changed to removes. Where people or animals walk, remove rather than screen.
 
+- **First live test, 09:01-09:14** (two people and a dog walking through): the people were found at 09:05:30 behind the
+  oak (0.49 and 0.43, 34 and 38 px tall). At 09:13-09:14, at the far fence, they were about 23 px tall and partly behind
+  posts and birches: their blocks were searched, but YOLO26s gave them 0.19 to 0.31 (it counts from 0.4), and nothing on a
+  2x zoom; the dog (17x26 px) got 0.21 from MegaDetector (it counts from 0.25). So the far edge is about the limit: people
+  under about 30 px, and small dogs or cats, are found only some of the time. Not changed: lowering the people's
+  threshold to 0.28 would add about 36 finds in three weeks, and would still have missed these.
+
 Ideas not taken up yet: a second-still check for weak animal finds (a real one is usually in two stills running;
 a leaf or a snowflake not), for animals only; alerts on people at wide (too noisy for now); a monthly look at the
 removes and screens, as this one, to see what comes back and whether the rules still hold.
