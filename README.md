@@ -288,6 +288,14 @@ Archived stills can be gone through in order, as if they came, with nothing publ
 annkescan-realtime /etc/default/annkescan --people-topic x --log /tmp/replay --replay <snapshots>/20261212/snapshot_2026121211*.jpg
 ```
 
+Animals have two rules of their own at wide, from two weeks of its stills (2026-11-30 to 12-13: 405 false, 93 real). One
+too big to be one is left out, `realtime-animals-largest` (250: its box's shorter side, in px): the real ones were 91 px
+across at most, the roe deer 64 to 70, and a deer at the foot of the 7 m pole would be under 170; the false were snow
+falling in the IR at night, as big as a search (640), and trunks and a flower bed. And `realtime-animals-areas`
+(`x0,y0,x1,y1:<score>`, the box's centre inside): there they need that score, for the oak's crown, its leaves (127 false,
+up to 0.77; 0.9 there). Both are kept as the screens' are (`"why": "size"`, `"area"`), and what was found before goes
+through them again at each start.
+
 `--look vehicles,people,animals` says which to look for (vehicles and people, as live). Animals are looked for at wide
 only so, to see how it does: in the same searches as people, by the same rules, and kept as `<time>-animals.jpg` and
 `.json`. With `--megadetector <file.onnx>`, also by MegaDetector (v1000 spruce, a YOLOv5s for wildlife cameras), over the
@@ -314,6 +322,10 @@ halves it -- a turquoise thing at the back of side's view, 98x29 one day and 131
 
 A file with `"only": "<result>"` (`recording_20261213103722`, or for wide's stills `20261211131238-animals`) is for that
 one alone: it is left out there, as `"why": "removed"`, and what is found in that place in others still counts.
+
+A file with `"below": <score>` leaves out only those scoring less, so something clear in that place still counts. annkeserv
+writes wide's screens so, at 0.7: at wide the trunks and the flower bed it screens were 0.63 at most, the roe deer 0.79 to
+0.91.
 
 annkeserv's admin can make both kinds from its pages, and take them away again (`web-<...>.json`).
 

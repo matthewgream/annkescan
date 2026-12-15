@@ -48,6 +48,9 @@
 // the zone; a person or an animal is not told, but its picture is kept, with it as "ignored" in the .json, so that what a
 // place's screen leaves out can be looked over (annkeserv shows it to its admin only). When the screens change, what was
 // found before is gone through again, and a picture with some of its boxes left out, or back, is drawn again.
+// Animals have two rules of their own, kept in the same way ("why": "size" or "area"): one too big to be an animal
+// (realtime-animals-largest: its box's shorter side, in px), and one in an area where they need a higher score
+// (realtime-animals-areas: the oak's crown, its leaves). What was found before goes through them again at each start.
 //
 // Each still, <topic> (retained: it is also the heartbeat, and a restart takes up from it):
 //   {"time": "<still>", "present": true, "since": "<still it changed at>", "movement": false, "still": "same",
@@ -70,7 +73,8 @@
 //   realtime-in (snapshots), realtime-topic (camera/wide), realtime-snapshots (the archiver's folder; empty: no
 //   files beside the stills), realtime-log (empty: none), realtime-keep (15 minutes; 0: every one),
 //   realtime-people-topic (empty: people are not looked for), realtime-people-threshold (threshold),
-//   realtime-people-searches (3); screens (empty: none); control-topic (empty: nothing is switched over MQTT, all is as configured),
+//   realtime-people-searches (3); realtime-animals-largest (px; empty: any size), realtime-animals-areas
+//   (x0,y0,x1,y1:<score> [...], a box's centre inside: it needs that score there); screens (empty: none); control-topic (empty: nothing is switched over MQTT, all is as configured),
 //   control-requests (all, read or none), control-state, control-refresh (21600 seconds): see control, below.
 // Usage: annkescan-realtime [config] [--broker <url>] [--in <prefix>] [--topic <topic>] [--people-topic <topic>]
 //          [--snapshots <dir>] [--log <dir>] [--screens <dir>] [--look <groups>] [--megadetector <file>]
@@ -90,7 +94,7 @@ const { spawn } = require('child_process');
 const ort = require('onnxruntime-node');
 const mqtt = require('mqtt');
 const { Detection, GROUPS, clipCameras } = require('./detection.js');
-const { Screens, SCREENED, affected, rescreened, why } = require('./screens.js');
+const { Screens, SCREENED, RULED, affected, rescreened, why } = require('./screens.js');
 const { Requests, RequestError } = require('./include/huustool-bridge.js');
 
 // ------------------------------------------------------------------------------------------ config
@@ -140,6 +144,32 @@ const WIDE = 'wide';
 const SCREENS = opt('screens', cfg['screens'] || ''); // directory of known false positives, the clips' and this camera's (see screens.js); empty: none
 const PEOPLE_THRESHOLD = num(cfg['realtime-people-threshold'], THRESHOLD);
 const PEOPLE_SEARCHES = Math.max(1, Math.round(num(cfg['realtime-people-searches'], 3)));
+// animals' rules, in the still's pixels (4256x1888). In two weeks at wide (2026-11-30 to 12-13), the real ones (roe deer,
+// birds, and people, which MegaDetector calls animals) were 91 px across at most, the deer 64 to 70; a deer at the foot of
+// the 7 m pole would be under 170. The false: snow falling in the IR at night, the whole of a search (640 px), and trunks
+// and a flower bed (130 to 220); and in the oak's crown, its leaves, at up to 0.77 (127 in all)
+const ANIMALS_LARGEST = num(cfg['realtime-animals-largest'], Infinity);
+const ANIMALS_AREAS = (cfg['realtime-animals-areas'] || '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((a) => {
+        const m = /^(\d+),(\d+),(\d+),(\d+):([\d.]+)$/.exec(a);
+        if (!m) {
+            console.error(`annkescan-realtime: realtime-animals-areas: ${a}: not x0,y0,x1,y1:<score>`);
+            process.exit(1);
+        }
+        return { box: m.slice(1, 5).map(Number), score: Number(m[5]) };
+    });
+// why one found is left out by them (or undefined): size, or area
+function ruleOf(d) {
+    if (d.group !== 'animals') return undefined;
+    const [x0, y0, x1, y1] = d.box,
+        cx = (x0 + x1) / 2,
+        cy = (y0 + y1) / 2;
+    if (Math.min(x1 - x0, y1 - y0) >= ANIMALS_LARGEST) return 'size';
+    if (ANIMALS_AREAS.some(({ box: a, score }) => cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3] && d.score < score)) return 'area';
+    return undefined;
+}
 const KEEP = (cfg['realtime-keep'] && !isNaN(Number(cfg['realtime-keep'])) ? Number(cfg['realtime-keep']) : 15) * 60000;
 
 const SIZE = 640; // the models' input, square
@@ -460,7 +490,7 @@ async function detect(frame, g, stamp) {
         .filter((d) => inZone(d.box, g.w, g.h))
         .map((d) => ({ class: d.name, score: Math.round(d.score * 100) / 100, box: d.box.map(Math.round) }));
     const screened = kept.flatMap((d) => {
-        const s = screens.find(WIDE, 'vehicles', d.box, stamp);
+        const s = screens.find(WIDE, 'vehicles', d.box, stamp, d.score);
         return s ? [{ ...d, ...why(s) }] : [];
     });
     return { ms: Date.now() - t0, found: kept.filter((d) => !screened.some((s) => s.box === d.box)), ...(screened.length ? { screened } : {}) };
@@ -759,11 +789,13 @@ async function lookForPeople(jpg, stamp) {
                 moved: n > 0,
                 share: all ? Math.round((n / all) * 100) / 100 : 0,
             };
-            const s = n > 0 && d.counts && screens.find(WIDE, g, one.box, `${stamp}-${g}`);
-            if (s) Object.assign(one, why(s));
+            const ruled = d.counts && ruleOf({ group: g, ...one }),
+                s = !ruled && n > 0 && d.counts && screens.find(WIDE, g, one.box, `${stamp}-${g}`, one.score);
+            if (ruled) one.why = ruled;
+            else if (s) Object.assign(one, why(s));
             (d.counts ? of.found : of.maybe).push(one);
         }
-        of[g] = of.found.filter((f) => f.moved && !f.screen);
+        of[g] = of.found.filter((f) => f.moved && !f.why);
     }
     // what is usual for each block, but not from them: someone working in one place stays unusual (and what a screen leaves
     // out too: else its place would soon need more change to be searched, and someone there could be missed)
@@ -831,7 +863,9 @@ function peopleResult(stamp, group, of) {
         MODEL_NAME + (group === 'animals' && megadetector ? `, and ${path.basename(MEGADETECTOR, '.onnx')} (those it found are animal)` : ''),
         of.frame,
         of[group].map(entry),
-        of.found.filter((f) => !f.moved || f.screen).map((f) => ({ ...entry(f), ...(f.screen ? { why: f.why, screen: f.screen } : { why: 'static' }) }))
+        of.found
+            .filter((f) => !f.moved || f.why)
+            .map((f) => ({ ...entry(f), ...(f.why ? { why: f.why, ...(f.screen ? { screen: f.screen } : {}) } : { why: 'static' }) }))
     );
 }
 const vehiclesResult = (stamp, { w, h }, { found, screened = [] }) => {
@@ -860,13 +894,13 @@ async function rescreen() {
                     [, stamp, group] = RE_RESULT.exec(n),
                     r = JSON.parse(await fs.promises.readFile(file, 'utf8'));
                 checked++;
-                const { detections, ignored } = rescreened(screens, WIDE, path.basename(n, '.json'), r);
+                const { detections, ignored } = rescreened(screens, WIDE, path.basename(n, '.json'), r, ruleOf);
                 detections.sort((a, b) => b.score - a.score);
                 const same = (a, b, of = (d) => d) =>
                     JSON.stringify(a.map((d) => JSON.stringify(of(d))).sort()) === JSON.stringify(b.map((d) => JSON.stringify(of(d))).sort());
                 if (same(detections, r.detections) && same(ignored, r.ignored || [])) continue;
                 // what the picture shows: those that count, or, when there are none, those left out
-                const shown = (ds, left) => (ds.length ? ds : left.filter((d) => SCREENED.includes(d.why)).sort((a, b) => b.score - a.score)),
+                const shown = (ds, left) => (ds.length ? ds : left.filter((d) => [...SCREENED, ...RULED].includes(d.why)).sort((a, b) => b.score - a.score)),
                     now = shown(detections, ignored),
                     still = path.join(SNAPSHOTS, day, `snapshot_${stamp}.jpg`);
                 if (group && SNAPSHOTS && !same(now, shown(r.detections, r.ignored || []), (d) => d.box) && fs.existsSync(still)) {
@@ -989,8 +1023,8 @@ function peopleLine(r) {
         p?.people?.length && `people: ${of(p.people, () => '')}`,
         r.animals?.animals.length && `animals: ${of(r.animals.animals, (f) => `${f.class} `)}`,
         of(
-            [...(p?.found || []), ...(r.animals?.found || [])].filter((f) => f.screen),
-            (f) => `${f.why === 'removed' ? 'removed' : 'screened'}: ${f.class} `
+            [...(p?.found || []), ...(r.animals?.found || [])].filter((f) => f.why),
+            (f) => `${{ removed: 'removed', size: 'too big', area: 'not sure enough there' }[f.why] || 'screened'}: ${f.class} `
         ),
     ].filter(Boolean);
     if (!found.length) return null;
@@ -1150,6 +1184,15 @@ function controlRefresh() {
     if (PEOPLE_TOPIC)
         say(
             `annkescan-realtime: ${LOOK.includes('animals') ? 'animals, ' : ''}people -> ${PEOPLE_TOPIC}; zone ${path.basename(peopleMaskFile())}, threshold ${PEOPLE_THRESHOLD}, ${PEOPLE_SEARCHES} searches at most, where something changed`
+        );
+    if (ANIMALS_LARGEST < Infinity || ANIMALS_AREAS.length)
+        say(
+            `annkescan-realtime: animals left out ${[
+                ANIMALS_LARGEST < Infinity ? `${ANIMALS_LARGEST} px across or more` : '',
+                ...ANIMALS_AREAS.map((a) => `under ${a.score} in ${a.box.join(',')}`),
+            ]
+                .filter(Boolean)
+                .join(', ')}`
         );
 
     if (REPLAY) {

@@ -6,6 +6,8 @@
 // A detection of the same group in the same place is then left out, in any clip or still of that camera.
 // With "only": "<result>" (a file's name without its .json: recording_20261213103722, or 20261211131238-animals), in that
 // one alone: that detection was wrong, but what comes there later still counts.
+// With "below": <score>, one for all (not "only") leaves out only those scoring less: so a clear one there still counts
+// (wide's, from annkeserv: 0.7; the trunks it screens were 0.63 at most, the roe deer 0.79 to 0.91).
 //
 // annkeserv writes such files too (web-<...>.json), and applies them by the same rule to what it shows.
 
@@ -38,9 +40,15 @@ class Screens {
         Object.assign(this, { dir, cameras, log, list: [], key: null, files: null, dirty: true, watching: false });
     }
 
-    // the screen that leaves this detection of <result> out, if any
-    find(camera, group, box, result) {
-        return this.list.find((s) => s.camera === camera && s.group === group && (!s.only || s.only === result) && samePlace(s.box, box));
+    // the screen that leaves this detection of <result> out, if any (score: the detection's, for a screen with "below")
+    find(camera, group, box, result, score) {
+        return this.list.find(
+            (s) =>
+                s.camera === camera &&
+                s.group === group &&
+                (s.only ? s.only === result : s.below === undefined || !(score >= s.below)) &&
+                samePlace(s.box, box)
+        );
     }
 
     // read again when the files have changed (or at the first call); says whether the screens (for <cameras>) have
@@ -66,7 +74,13 @@ class Screens {
                 const r = JSON.parse(await fs.promises.readFile(path.join(this.dir, n), 'utf8'));
                 for (const d of r.detections || [])
                     if (r.camera && d.group && d.box && (!this.cameras || this.cameras.includes(r.camera)))
-                        list.push({ camera: r.camera, group: d.group, box: d.box, ...(r.only ? { only: r.only } : {}), file: n });
+                        list.push({
+                            camera: r.camera,
+                            group: d.group,
+                            box: d.box,
+                            ...(r.only ? { only: r.only } : !isNaN(parseFloat(r.below)) ? { below: Number(r.below) } : {}),
+                            file: n,
+                        });
             } catch (e) {
                 this.log(`screens: ${n}: ${e.message}, ignored`);
             }
@@ -114,7 +128,7 @@ class Screens {
 // one now: {cameras: [those with one for all their results], results: {<camera>: [<result>, ...]}}; null: all of them
 function affected(before, after) {
     if (!Array.isArray(before)) return null;
-    const keys = (list) => new Set(list.map((s) => JSON.stringify([s.camera, s.group, s.box, s.only, s.file])));
+    const keys = (list) => new Set(list.map((s) => JSON.stringify([s.camera, s.group, s.box, s.only, s.file, s.below])));
     const was = keys(before),
         is = keys(after);
     const cameras = new Set(),
@@ -127,19 +141,24 @@ function affected(before, after) {
     return { cameras: [...cameras], results: Object.fromEntries(Object.entries(results).map(([c, s]) => [c, [...s]])) };
 }
 
-// a result's detections, and those it left out for a screen, gone through again by the screens as they are now:
-// {detections, ignored}, with what else it ignored (zone, static, off) as it was
-function rescreened(screens, camera, name, r) {
-    const left = r.ignored || [],
-        candidates = [...r.detections, ...left.filter((d) => SCREENED.includes(d.why)).map(({ why, screen, ...d }) => d)];
+// a result's detections, and those it left out for a screen (or a rule), gone through again by the screens as they are
+// now: {detections, ignored}, with what else it ignored (zone, static, off) as it was. rule(d): why a detection is left
+// out whatever the screens, as annkescan-realtime's for wide's animals (too big, or not sure enough in an area), if it is
+const RULED = ['size', 'area'];
+function rescreened(screens, camera, name, r, rule = () => undefined) {
+    const again = [...SCREENED, ...RULED],
+        left = r.ignored || [],
+        candidates = [...r.detections, ...left.filter((d) => again.includes(d.why)).map(({ why, screen, ...d }) => d)];
     const detections = [],
-        ignored = left.filter((d) => !SCREENED.includes(d.why));
+        ignored = left.filter((d) => !again.includes(d.why));
     for (const d of candidates) {
-        const s = screens.find(camera, d.group, d.box, name);
-        if (s) ignored.push({ ...d, ...why(s) });
+        const ruled = rule(d),
+            s = !ruled && screens.find(camera, d.group, d.box, name, d.score);
+        if (ruled) ignored.push({ ...d, why: ruled });
+        else if (s) ignored.push({ ...d, ...why(s) });
         else detections.push(d);
     }
     return { detections, ignored };
 }
 
-module.exports = { Screens, SCREENED, affected, rescreened, samePlace, why };
+module.exports = { Screens, SCREENED, RULED, affected, rescreened, samePlace, why };

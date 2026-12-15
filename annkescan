@@ -461,7 +461,7 @@ async function detectClip(cam, clip, detector, stamp) {
                 score: round(d.score, 2),
                 box: d.box.map(Math.round),
             };
-            const screen = screens.find(cam.name, d.group, entry.box, path.basename(clip, '.mp4'));
+            const screen = screens.find(cam.name, d.group, entry.box, path.basename(clip, '.mp4'), entry.score);
             if (!inZone(masks, d.group, d.box, w, h)) ignored.push({ ...entry, why: 'zone' });
             else if (off.includes(d.group)) ignored.push({ ...entry, why: 'off' });
             else if (screen) ignored.push({ ...entry, ...why(screen) });
