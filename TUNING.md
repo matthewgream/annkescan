@@ -4,6 +4,21 @@ What was tuned in finding people, animals and vehicles at the house's cameras, w
 for each, so what was decided, and what it rested on, is not lost. The newest at the top. annkeserv shows this at
 the end of its admin's help page.
 
+## 2026-12-17
+
+- **Snow, and front's motion detection at 40** (was 60): from 2026-12-15 16:00 it snowed at night, and front's IR,
+  under the eaves, lit the flakes and the dark ground: 566, 962 and 482 clips a day (10 to 34 before), all in the dark,
+  2 of them with anything (an animal each, by day). Side, at 60 too, had 2 to 60. Changed in the camera 09:52; looked
+  at again after a day of it. If not enough: its person/vehicle filter, which would lose front's animals.
+- **The oak's crown to its lower branches**: `realtime-animals-areas=2169,361,2884,1250:0.9` (was to y 1070). Its lower
+  branches hang to about 1250, and their dead leaves were called animals below the old edge: 29 there, all false (23
+  removed by hand, the rest left out already), up to 0.83. The trunk's foot (about y 1300) stays out, so an animal by
+  the tree counts as anywhere.
+- **People too big to be one are left out**: `realtime-people-largest=300` (px, a box's shorter side). Snow falling in
+  the IR at night was called a person, the whole of a search (633 to 638 px; 14, 11 of them since the snow came, all
+  removed by hand). The real people have been 90 px at most.
+- The size rule for animals (250) was leaving out the snow's streaks well: 166 on 12-17 by 09:00, none told.
+
 ## 2026-12-15
 
 - **Two weeks of wide gone through** (2026-11-30 to 12-13, every still, a backscan for people and animals),

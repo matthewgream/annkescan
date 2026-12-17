@@ -301,7 +301,9 @@ too big to be one is left out, `realtime-animals-largest` (250: its box's shorte
 across at most, the roe deer 64 to 70, and a deer at the foot of the 7 m pole would be under 170; the false were snow
 falling in the IR at night, as big as a search (640), and trunks and a flower bed. And `realtime-animals-areas`
 (`x0,y0,x1,y1:<score>`, the box's centre inside): there they need that score, for the oak's crown, its leaves (127 false,
-up to 0.77; 0.9 there). Both are kept as the screens' are (`"why": "size"`, `"area"`), and what was found before goes
+up to 0.77; 0.9 there; to y 1250, where its lower branches hang). People have the first, `realtime-people-largest`
+(300): the real ones were 90 px across at most, and snow falling in the IR at night is called a person too, the whole
+of a search (633 to 638). All are kept as the screens' are (`"why": "size"`, `"area"`), and what was found before goes
 through them again at each start.
 
 `--look vehicles,people,animals,path` says which to look for in a replay (as live: vehicles and people, animals with
